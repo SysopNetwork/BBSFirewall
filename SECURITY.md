@@ -5,8 +5,7 @@ rewrite its own configuration and run commands on the host. This guide covers ho
 to set it up so the firewall protects your board without becoming the weak point
 itself.
 
-It is written for **v1.5.0 and later**. A few protections described here are new
-in 1.5.0 and are marked as such.
+It is written for **v2.0.0**. Protections added in 1.5.0 are marked as such.
 
 - [Reporting a vulnerability](#-reporting-a-vulnerability)
 - [Quick checklist](#-quick-checklist)

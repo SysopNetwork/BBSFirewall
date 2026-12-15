@@ -116,8 +116,8 @@ rather than failing — but API clients should call `https://` directly.
 | `POST /api/sshkey` | Generate the SSH host key (terminate mode) | `{"type": "rsa"\|"ed25519", "overwrite": false}` |
 | `POST /api/cert` | Issue a Let's Encrypt certificate | `{"target": "editor"\|"redirect"\|"ftelnet"}` |
 | `GET /api/update/check` | Check GitHub for a newer release | — |
-| `POST /api/update/apply` | Download and apply an update, then restart | `{}` or `{"tag": "v1.4.0", "keepSession": false}` |
-| `POST /api/update/rollback` | Restore a previous update backup, then restart | `{"backup": "pre-update-1.3.7-…"}` |
+| `POST /api/update/apply` | Download and apply an update, then restart | `{}` or `{"tag": "v2.0.0", "keepSession": false}` |
+| `POST /api/update/rollback` | Restore a previous update backup, then restart | `{"backup": "pre-update-1.5.2-…"}` |
 | `GET /api/logs` | List rotated log files (`file-logger.js`'s per-proxy `logs/<proxy>/` folders) | — |
 | `GET /api/logs/view` | Read one log file's content (tailed if large; optional paging) | — (`?proxy=` and `?file=`, plus optional `before`, `after` or `line`) |
 | `GET /api/logs/download` | Download one whole log file (streamed, `text/plain` attachment) | — (`?proxy=` and `?file=`) |
@@ -174,7 +174,7 @@ All responses are `application/json`.
   },
   "status": {
     "pid": 1908,
-    "version": "1.3.0",
+    "version": "2.0.0",
     "uptimeHuman": "2m 15s",
     "pm2": true,
     "envPath": "/BBSFirewall/.env"
@@ -216,7 +216,7 @@ are cached 4s and run concurrently.
 {
   "now": 1788996848430,
   "host": {
-    "hostname": "bbsfw-01", "version": "1.3.0", "platform": "linux",
+    "hostname": "bbsfw-01", "version": "2.0.0", "platform": "linux",
     "osUptimeSec": 3681, "procUptimeSec": 135,
     "loadavg": [0.04, 0.04, 0.01],
     "cpu": { "percent": 2, "cores": 1, "model": "Intel Xeon …" },
@@ -355,10 +355,10 @@ runs at a time.
 
 ```jsonc
 // GET /api/update/check
-{ "currentVersion": "1.3.7", "latestVersion": "1.4.0", "updateAvailable": true,
-  "tagName": "v1.4.0", "releaseNotes": "…markdown…", "publishedAt": "2026-…",
+{ "currentVersion": "1.5.2", "latestVersion": "2.0.0", "updateAvailable": true,
+  "tagName": "v2.0.0", "releaseNotes": "…markdown…", "publishedAt": "2026-…",
   "platformSupported": true, "tarAvailable": true,
-  "backups": ["pre-update-1.3.6-2026-…"] }
+  "backups": ["pre-update-1.5.1-2026-…"] }
 
 // POST /api/update/apply {}            (optional: "tag": "v2.0.1", "allowUnverified": true)
 { "ok": true, "previousVersion": "2.0.0", "newVersion": "2.0.1", "tagName": "v2.0.1",
@@ -375,8 +375,8 @@ runs at a time.
 { "ok": false, "unverified": true, "error": "v1.5.2 is from before BBSFirewall releases were signed, …" }
 
 // A failed apply automatically restores the pre-update backup and does NOT restart:
-{ "ok": false, "error": "npm install failed on the new version: …\n\nRestored the previous version (v1.3.7) automatically.",
-  "backup": "pre-update-1.3.7-2026-…", "restored": true }
+{ "ok": false, "error": "Installing the pinned dependencies failed on the new version: …\n\nRestored the previous version (v1.5.2) automatically.",
+  "backup": "pre-update-1.5.2-2026-…", "restored": true }
 
 // GET /api/update/verify — read-only: the installed files vs the signed file list of
 // the running version. Files that are not part of a release (.env, lists, node_modules)
@@ -387,9 +387,9 @@ runs at a time.
   "error": "Installed files differ from the signed v2.0.1 release (altered: proxy.js)." }
 { "ok": false, "verifiable": false, "version": "1.5.2", "error": "v1.5.2 is from before releases were signed, …" }
 
-// POST /api/update/rollback {"backup":"pre-update-1.3.6-2026-…"}
-{ "ok": true, "restoredFrom": "pre-update-1.3.6-2026-…", "newVersion": "1.3.6",
-  "restarting": true, "keepSession": true, "message": "Restored v1.3.6. Restarting — …" }
+// POST /api/update/rollback {"backup":"pre-update-1.5.2-2026-…"}
+{ "ok": true, "restoredFrom": "pre-update-1.5.2-2026-…", "newVersion": "1.5.2",
+  "restarting": true, "keepSession": true, "message": "Restored v1.5.2. Restarting — …" }
 ```
 
 ### `GET /api/logs`, `GET /api/logs/view`, `POST /api/logs/delete`
@@ -575,7 +575,7 @@ curl -s "$API/api/update/check" -H "Authorization: Bearer $KEY"
 curl -s -X POST "$API/api/update/apply" -H "Authorization: Bearer $KEY"
 curl -s -X POST "$API/api/update/rollback" -H "Authorization: Bearer $KEY" \
   -H 'Content-Type: application/json' \
-  --data-raw '{"backup":"pre-update-1.3.7-2026-09-22T12-00-00-000Z"}'
+  --data-raw '{"backup":"pre-update-1.5.2-2026-12-15T12-00-00-000Z"}'
 
 # list log files, view one, delete one
 curl -s "$API/api/logs" -H "Authorization: Bearer $KEY"
@@ -670,7 +670,7 @@ auth: bad key rejected ............ OK
 auth: X-API-Key header ............ OK
 read: /api/config ................. OK
 read: /api/logs .................... OK
-read: firewall reports version .... 1.3.0
+read: firewall reports version .... 2.0.0
 write: no-op /api/save ............ OK
 redirect: plain HTTP on the port .. OK -> https://admin.example.com:8443/anything?x=1
 ALL CHECKS PASSED

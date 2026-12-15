@@ -6,12 +6,12 @@
 
 By **[Sysop Network](https://github.com/SysopNetwork)** — https://github.com/SysopNetwork/BBSFirewall
 
-[![Node.js](https://img.shields.io/badge/Node.js-14%2B-brightgreen?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Node.js](https://img.shields.io/badge/Node.js-22%2B-brightgreen?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![License](https://img.shields.io/badge/license-MIT-blue?logo=opensourceinitiative&logoColor=white)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey?logo=linux&logoColor=white)]()
 [![PM2](https://img.shields.io/badge/PM2-ready-2B037A?logo=pm2&logoColor=white)](https://pm2.keymetrics.io/)
 
-📋 **[See what's new in v1.5.2 →](CHANGELOG.md)** · 🔒 **[Security guide →](SECURITY.md)**
+📋 **[See what's new in v2.0.0 →](CHANGELOG.md)** · 🔒 **[Security guide →](SECURITY.md)**
 
 </div>
 
@@ -142,7 +142,7 @@ node update.js --check     # see if a newer release exists — changes nothing
 node update.js             # check, confirm, download, apply, then offer to restart
 node update.js --yes       # skip the "apply this update?" confirmation (still asks about restart)
 node update.js --rollback  # list backups made by previous updates
-node update.js --rollback pre-update-1.3.7-2026-09-22T12-00-00-000Z   # restore one
+node update.js --rollback pre-update-1.5.2-2026-12-15T12-00-00-000Z   # restore one
 node update.js --verify    # check the installed files against the release's signed file list
 ```
 
@@ -751,7 +751,7 @@ The key is compared in constant time and never logged; 5 bad keys from one IP lo
 | `POST /api/sshkey` | Generate the SSH host key (`{"type":"rsa"\|"ed25519","overwrite":false}`) |
 | `POST /api/cert` | Issue a Let's Encrypt certificate (`{"target":"editor"\|"redirect"}`) |
 | `GET /api/update/check` | Check GitHub for a newer release |
-| `POST /api/update/apply` | Download and apply an update, then restart (`{}` or `{"tag":"v1.4.0"}`) |
+| `POST /api/update/apply` | Download and apply an update, then restart (`{}` or `{"tag":"v2.0.0"}`) |
 | `POST /api/update/rollback` | Restore a previous update backup, then restart (`{"backup":"pre-update-…"}`) |
 
 ```bash
@@ -777,7 +777,7 @@ curl -s https://your-host:8443/status
 ```json
 {
   "ok": true,
-  "version": "1.4.0",
+  "version": "2.0.0",
   "uptimeSec": 86412,
   "listeners": { "telnet": true, "ssh": true, "webRedirect": true, "ftelnet": false, "configEditor": true },
   "extraListeners": [ { "name": "Door games", "type": "telnet", "port": 2323, "up": true } ]
