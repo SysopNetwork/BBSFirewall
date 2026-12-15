@@ -44,10 +44,21 @@ jobs:
         with:
           subject-path: dist/BBSFirewall-*.tar.gz
 
+      # The release notes are this version's CHANGELOG section (the updater shows
+      # them to sysops before they update), so they are right the moment the
+      # release is published. A tag with no CHANGELOG section is refused.
+      - name: Release notes from CHANGELOG.md
+        run: |
+          awk -v h="## $GITHUB_REF_NAME " 'index($0, h) == 1 { f = 1; next } /^## v/ { f = 0 } f' CHANGELOG.md \
+            | sed -e '/./,$!d' -e '/^---$/d' > release-notes.md
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "CHANGELOG.md has no section for $GITHUB_REF_NAME" >&2; exit 1
+          fi
+
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
             --title "BBSFirewall $GITHUB_REF_NAME" \
-            --notes "Draft: waiting for the maintainer's signature (SHA256SUMS.sig) before publishing."
+            --notes-file release-notes.md
