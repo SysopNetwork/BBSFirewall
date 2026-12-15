@@ -17,6 +17,8 @@ const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
 const { https } = require('follow-redirects');
+const crypto = require('crypto');
+const releaseVerify = require('./release-verify');
 
 const REPO = 'SysopNetwork/BBSFirewall';
 const NPM_INSTALL_TIMEOUT_MS = 5 * 60 * 1000;
@@ -25,6 +27,14 @@ const VALIDATE_TIMEOUT_MS = 8000;
 const GITHUB_TIMEOUT_MS = 10000;
 const BACKUPS_KEPT = 5;
 const CHILD_MAX_BUFFER = 16 * 1024 * 1024; // npm install can print more than the 1MB default
+
+// Releases published before releases were signed (v2.0.0). Only these may be
+// installed without a verified signature, and only on explicit request
+// (allowUnverified). Any other release must be signed: a fixed list means a
+// new unsigned release cannot pass itself off as an old one.
+const LEGACY_TAGS = new Set(['v1.1.0', 'v1.1.1', 'v1.2.0', 'v1.3.5', 'v1.3.7', 'v1.4.0', 'v1.5.0', 'v1.5.1', 'v1.5.2']);
+const SUMS_MAX_BYTES = 64 * 1024;
+const FILES_LIST_MAX_BYTES = 2 * 1024 * 1024;
 
 // Never restored from backup and never overlaid from a release — these are
 // either secrets, machine-local runtime state, or the backup store itself.
@@ -37,7 +47,7 @@ const APP_BACKUP_EXCLUDE = new Set([
   '.env', '.admin-security.json', '.config-editor-sessions.json',
   'ssh_host_key', 'ssh_host_key.pub',
   'whitelist.txt', 'blocklist.txt', 'trustedhosts.txt', 'triggers.txt', 'api-trustedhosts.txt',
-  'status-trustedhosts.txt',
+  'status-trustedhosts.txt', 'listeners.json',
 ]);
 
 function execFileAsync(file, args, opts) {
@@ -196,18 +206,22 @@ function releaseFromApi(json) {
     body: json.body || '',
     tarballUrl: json.tarball_url,
     publishedAt: json.published_at,
+    // Uploaded release files by name (the signed tarball, SHA256SUMS, ...).
+    assets: Object.fromEntries((Array.isArray(json.assets) ? json.assets : [])
+      .filter((x) => x && typeof x.name === 'string' && typeof x.browser_download_url === 'string')
+      .map((x) => [x.name, x.browser_download_url])),
   };
 }
 
 async function fetchLatestRelease() {
-  return releaseFromApi(await githubApiGet(`/repos/${REPO}/releases/latest`));
+  return releaseFromApi(await net.githubApiGet(`/repos/${REPO}/releases/latest`));
 }
 
 // Used to verify a caller-supplied tag is an actual published release BEFORE
 // it is used in any path or exec argument — never trust a tag string from a
 // request body (or CLI arg) without confirming it against GitHub first.
 async function fetchReleaseByTag(tag) {
-  return releaseFromApi(await githubApiGet(`/repos/${REPO}/releases/tags/${encodeURIComponent(tag)}`));
+  return releaseFromApi(await net.githubApiGet(`/repos/${REPO}/releases/tags/${encodeURIComponent(tag)}`));
 }
 
 async function checkForUpdate(appDir) {
@@ -250,6 +264,147 @@ function downloadFile(url, destPath) {
   });
 }
 
+// A small file (checksum list, signature) straight into memory, capped.
+function downloadBuffer(url, maxBytes) {
+  return new Promise((resolve, reject) => {
+    https.get(url, { headers: { 'User-Agent': 'BBSFirewall-Updater' }, timeout: GITHUB_TIMEOUT_MS }, (response) => {
+      if (response.statusCode !== 200) {
+        response.resume();
+        return reject(new Error(`Download failed: HTTP ${response.statusCode}`));
+      }
+      const chunks = [];
+      let size = 0;
+      response.on('data', (c) => {
+        size += c.length;
+        if (size > maxBytes) { response.destroy(new Error('file is larger than expected')); return; }
+        chunks.push(c);
+      });
+      response.on('end', () => resolve(Buffer.concat(chunks)));
+      response.on('error', reject);
+    }).on('error', reject).on('timeout', function onTimeout() { this.destroy(new Error('Download timed out')); });
+  });
+}
+
+// Every network call goes through here, so a test can stand in a fake GitHub.
+const net = { githubApiGet, downloadFile, downloadBuffer };
+
+const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+
+// The signed part of a release: SHA256SUMS checked against a built-in key,
+// then FILES.sha256 against it. Returns { list, manifest, keyId, keyName } or
+// { error }. Shared by installing a release and checking an installed one.
+async function fetchSignedList(release, why) {
+  const tarName = `BBSFirewall-${release.tagName}.tar.gz`;
+  const need = [tarName, 'SHA256SUMS', 'SHA256SUMS.sig', 'FILES.sha256'];
+  const missing = need.filter((n) => !release.assets[n]);
+  if (missing.length) {
+    return { error: `${release.tagName} is not a signed release (missing ${missing.join(', ')}), so it ${why}.` };
+  }
+  const sums = await net.downloadBuffer(release.assets.SHA256SUMS, SUMS_MAX_BYTES);
+  const sig = await net.downloadBuffer(release.assets['SHA256SUMS.sig'], SUMS_MAX_BYTES);
+  const v = releaseVerify.verifySignature(sums, sig.toString('utf8'));
+  if (!v.ok) return { error: v.error };
+  const list = releaseVerify.parseSums(sums.toString('utf8'));
+  for (const n of [tarName, 'FILES.sha256']) {
+    if (!list.has(n)) return { error: `The signed checksum list does not cover ${n}.` };
+  }
+  const filesBuf = await net.downloadBuffer(release.assets['FILES.sha256'], FILES_LIST_MAX_BYTES);
+  if (sha256(filesBuf) !== list.get('FILES.sha256')) return { error: 'FILES.sha256 does not match its signed checksum.' };
+  return { list, manifest: releaseVerify.parseSums(filesBuf.toString('utf8')), keyId: v.keyId, keyName: v.keyName };
+}
+
+async function fetchVerifiedRelease(release, tarPath) {
+  const tarName = `BBSFirewall-${release.tagName}.tar.gz`;
+  const signed = await fetchSignedList(release, 'was not installed');
+  if (signed.error) return signed;
+  const { list, manifest } = signed;
+  await net.downloadFile(release.assets[tarName], tarPath);
+  if (releaseVerify.sha256File(tarPath) !== list.get(tarName)) return { error: `${tarName} does not match its signed checksum.` };
+  // Read the archive itself before tar unpacks anything: exactly the listed
+  // files, and nothing tar could turn into a link or a path outside staging.
+  let inTar;
+  try {
+    inTar = releaseVerify.manifestFromTarGz(fs.readFileSync(tarPath));
+  } catch (err) {
+    return { error: `The release archive was refused: ${err.message}` };
+  }
+  if (!releaseVerify.sameManifest(inTar, manifest)) {
+    const extra = [...inTar.keys()].filter((k) => !manifest.has(k));
+    const missing = [...manifest.keys()].filter((k) => !inTar.has(k));
+    const changed = [...manifest.keys()].filter((k) => inTar.has(k) && inTar.get(k) !== manifest.get(k));
+    return { error: `The release archive does not match its signed file list (${describeTree({ missing, changed, extra })}).` };
+  }
+  return { manifest, keyId: signed.keyId, keyName: signed.keyName };
+}
+
+/**
+ * Check the files of THIS install against the signed file list of the
+ * release it says it is (package.json version). Read-only. Local files that
+ * are not part of a release (.env, lists, node_modules, logs ...) are not
+ * looked at. Never rejects: { ok, verifiable, version, ... }.
+ */
+async function verifyInstalled(appDir) {
+  appDir = appDir || process.cwd();
+  const version = getCurrentVersion(appDir);
+  const tag = `v${version}`;
+  try {
+    if (LEGACY_TAGS.has(tag)) {
+      return { ok: false, verifiable: false, version, error: `${tag} is from before releases were signed, so its files cannot be checked.` };
+    }
+    const release = await fetchReleaseByTag(tag);
+    if (!release) {
+      return { ok: false, verifiable: false, version, error: `No published release ${tag} was found, so there is no signed file list to check against (a development build?).` };
+    }
+    const signed = await fetchSignedList(release, 'cannot be checked');
+    if (signed.error) return { ok: false, verifiable: false, version, error: signed.error };
+    const t = releaseVerify.verifyTree(appDir, signed.manifest);
+    return {
+      ok: t.ok, verifiable: true, version, keyId: signed.keyId, keyName: signed.keyName,
+      checked: t.checked, missing: t.missing, changed: t.changed,
+      error: t.ok ? null : `Installed files differ from the signed ${tag} release (${describeTree(t)}).`,
+    };
+  } catch (err) {
+    return { ok: false, verifiable: false, version, error: `Could not check the installed files: ${err.message}` };
+  }
+}
+
+function describeTree(t) {
+  const part = (label, list) => (list.length ? `${label}: ${list.slice(0, 5).join(', ')}${list.length > 5 ? ` and ${list.length - 5} more` : ''}` : null);
+  return [part('missing', t.missing), part('altered', t.changed), part('not in the list', t.extra || [])].filter(Boolean).join('; ');
+}
+
+// A release file path the updater must never delete or create outside the
+// overlay itself: anything under a folder or name the backup also leaves out
+// (.env, lists, certs, node_modules ...).
+const isProtectedPath = (rel) => APP_BACKUP_EXCLUDE.has(rel.split('/')[0]);
+
+// Files the installed release shipped that the new one no longer does. Read
+// against the installed release's OWN signed file list, and only files still
+// exactly as shipped (hash match): one a sysop edited is theirs and stays.
+// No signed list for the installed version (pre-v2, a development build, or
+// GitHub unreachable) = nothing is removed; the update itself goes on.
+async function filesDroppedBy(appDir, currentVersion, newManifest) {
+  const tag = `v${currentVersion}`;
+  if (!currentVersion || LEGACY_TAGS.has(tag)) return { files: [], note: null };
+  try {
+    const release = await fetchReleaseByTag(tag);
+    if (!release) return { files: [], note: `no published ${tag} release to compare with` };
+    const signed = await fetchSignedList(release, 'cannot be compared');
+    if (signed.error) return { files: [], note: signed.error };
+    const files = [];
+    for (const [rel, hash] of signed.manifest) {
+      if (newManifest.has(rel) || isProtectedPath(rel)) continue;
+      const file = path.join(appDir, ...rel.split('/'));
+      let st;
+      try { st = fs.lstatSync(file); } catch (_) { continue; }
+      if (st.isFile() && releaseVerify.sha256File(file) === hash) files.push(rel);
+    }
+    return { files, note: null };
+  } catch (err) {
+    return { files: [], note: err.message };
+  }
+}
+
 // ---------------------------------------------------------------------------
 // file tree copy (no shell-out — this part alone is not Linux-specific)
 // ---------------------------------------------------------------------------
@@ -273,8 +428,46 @@ function copyTree(src, dest, excludeTopLevel) {
 // session shares one event loop - so its child processes are always awaited,
 // never run with a *Sync call. A synchronous "npm install" (up to 5 minutes)
 // froze every connected caller for as long as it ran.
+// `npm ci` installs exactly the versions in package-lock.json (and fails if
+// the lockfile and package.json disagree) instead of resolving ranges afresh,
+// so every box runs the dependency set the release was tested with. A
+// release without a lockfile (none so far) falls back to npm install.
 function npmInstall(appDir) {
-  return execFileAsync('npm', ['install', '--omit=dev'], { cwd: appDir, timeout: NPM_INSTALL_TIMEOUT_MS, maxBuffer: CHILD_MAX_BUFFER });
+  const ci = fs.existsSync(path.join(appDir, 'package-lock.json'));
+  return execFileAsync('npm', ci ? ['ci', '--omit=dev'] : ['install', '--omit=dev'],
+    { cwd: appDir, timeout: NPM_INSTALL_TIMEOUT_MS, maxBuffer: CHILD_MAX_BUFFER });
+}
+
+// `npm ci` deletes node_modules before it installs, so a failure part way
+// (registry unreachable) would leave no dependencies at all - and a rollback
+// that reinstalled them would need the same network. So the current
+// node_modules is moved aside first (a rename, same filesystem, instant) and
+// moved back if the install fails. Returns the folder it was moved to (null if
+// there was none); the caller deletes it once the new version is accepted, or
+// puts it back with restoreNodeModules().
+async function installDepsKeepingOld(appDir, savedDir) {
+  const nm = path.join(appDir, 'node_modules');
+  let saved = null;
+  if (fs.existsSync(nm)) {
+    fs.rmSync(savedDir, { recursive: true, force: true });
+    fs.renameSync(nm, savedDir);
+    saved = savedDir;
+  }
+  try {
+    await npmInstall(appDir);
+  } catch (err) {
+    restoreNodeModules(appDir, saved);
+    throw err;
+  }
+  return saved;
+}
+
+function restoreNodeModules(appDir, saved) {
+  if (!saved || !fs.existsSync(saved)) return false;
+  const nm = path.join(appDir, 'node_modules');
+  fs.rmSync(nm, { recursive: true, force: true });
+  fs.renameSync(saved, nm);
+  return true;
 }
 
 function validateIn(appDir) {
@@ -344,7 +537,7 @@ async function applyUpdate(opts) {
   }
 }
 
-async function doApplyUpdate({ tag, appDir } = {}) {
+async function doApplyUpdate({ tag, appDir, allowUnverified = false } = {}) {
   appDir = appDir || process.cwd();
 
   const platformError = checkPlatform();
@@ -374,6 +567,19 @@ async function doApplyUpdate({ tag, appDir } = {}) {
     return { ok: false, error: `Already on v${currentVersion}, which is at or ahead of the latest release (v${newVersion}).` };
   }
 
+  // Only the fixed list of pre-v2 releases may be installed unverified, and
+  // only when the caller says so: a NEW unsigned release is always refused,
+  // whatever version it claims to be.
+  const legacy = LEGACY_TAGS.has(release.tagName);
+  if (legacy && !allowUnverified) {
+    return {
+      ok: false,
+      unverified: true,
+      error: `${release.tagName} is from before BBSFirewall releases were signed, so it cannot be verified. ` +
+        'Nothing was changed. To install it anyway, repeat the request with allowUnverified.',
+    };
+  }
+
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const backupsRoot = path.join(appDir, 'update-backups');
   const backupDir = path.join(backupsRoot, `pre-update-${currentVersion || 'unknown'}-${stamp}`);
@@ -385,6 +591,8 @@ async function doApplyUpdate({ tag, appDir } = {}) {
     try { fs.rmSync(tarPath, { force: true }); } catch (_) {}
     try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch (_) {}
   };
+  // Before the backup nothing live has changed, so a failure only cleans up.
+  const refuse = (error) => { cleanupTmp(); return { ok: false, error: `${error}\n\nNothing was changed.` }; };
 
   try {
     fs.mkdirSync(backupsRoot, { recursive: true, mode: 0o700 });
@@ -393,18 +601,73 @@ async function doApplyUpdate({ tag, appDir } = {}) {
     return { ok: false, error: `Could not create the backup directory: ${err.message}` };
   }
 
+  // Download and verify first, extract into staging, check every file.
+  let verified = null;
+  if (legacy) {
+    try {
+      await net.downloadFile(release.tarballUrl, tarPath);
+    } catch (err) {
+      return refuse(`Download failed: ${err.message}`);
+    }
+  } else {
+    let v;
+    try {
+      v = await fetchVerifiedRelease(release, tarPath);
+    } catch (err) {
+      return refuse(`Could not verify the release: ${err.message}`);
+    }
+    if (v.error) return refuse(v.error);
+    verified = v;
+  }
+
+  try {
+    fs.mkdirSync(stagingDir, { recursive: true });
+    await execFileAsync('tar', ['-xzf', tarPath, '-C', stagingDir, '--strip-components=1'], { timeout: EXTRACT_TIMEOUT_MS, maxBuffer: CHILD_MAX_BUFFER });
+  } catch (err) {
+    return refuse(`Extracting the release failed: ${err.message}`);
+  }
+
+  if (!fs.existsSync(path.join(stagingDir, 'package.json')) || !fs.existsSync(path.join(stagingDir, 'server.js'))) {
+    return refuse('The downloaded release looks incomplete (missing package.json or server.js).');
+  }
+
+  if (verified) {
+    const t = releaseVerify.verifyTree(stagingDir, verified.manifest, { exact: true });
+    if (!t.ok) return refuse(`The release tarball does not match its signed file list (${describeTree(t)}).`);
+  }
+
+  // Files this release dropped (signed releases only; see filesDroppedBy).
+  const dropped = verified ? await filesDroppedBy(appDir, currentVersion, verified.manifest) : { files: [], note: null };
+
   // Back up BEFORE touching any live file — if this fails, nothing has changed yet.
   try {
     copyTree(appDir, backupDir, APP_BACKUP_EXCLUDE);
   } catch (err) {
     try { fs.rmSync(backupDir, { recursive: true, force: true }); } catch (_) {}
-    return { ok: false, error: `Backup failed — nothing was changed: ${err.message}` };
+    return refuse(`Backup failed: ${err.message}`);
   }
+
+  // The previous node_modules, moved aside while the new one installs.
+  const savedModules = path.join(backupsRoot, `.node_modules-${stamp}`);
+  let modulesSaved = null;
 
   const rollback = async (reason) => {
     try {
       copyTree(backupDir, appDir, APP_BACKUP_EXCLUDE);
-      await npmInstall(appDir);
+      // Files only the new release has would otherwise stay behind next to
+      // the old code. The backup is the old version's tree, so "not in the
+      // backup" is exactly "added by the new release".
+      if (verified) {
+        for (const rel of verified.manifest.keys()) {
+          if (isProtectedPath(rel)) continue;
+          if (!fs.existsSync(path.join(backupDir, ...rel.split('/')))) {
+            fs.rmSync(path.join(appDir, ...rel.split('/')), { force: true });
+          }
+        }
+      }
+      // The old dependencies come back without the network when they were
+      // set aside; otherwise they were never touched.
+      restoreNodeModules(appDir, modulesSaved);
     } catch (restoreErr) {
       cleanupTmp();
       return {
@@ -424,32 +687,29 @@ async function doApplyUpdate({ tag, appDir } = {}) {
   };
 
   try {
-    await downloadFile(release.tarballUrl, tarPath);
-  } catch (err) {
-    return rollback(`Download failed: ${err.message}`);
-  }
-
-  try {
-    fs.mkdirSync(stagingDir, { recursive: true });
-    await execFileAsync('tar', ['-xzf', tarPath, '-C', stagingDir, '--strip-components=1'], { timeout: EXTRACT_TIMEOUT_MS, maxBuffer: CHILD_MAX_BUFFER });
-  } catch (err) {
-    return rollback(`Extracting the release failed: ${err.message}`);
-  }
-
-  if (!fs.existsSync(path.join(stagingDir, 'package.json')) || !fs.existsSync(path.join(stagingDir, 'server.js'))) {
-    return rollback('The downloaded release looks incomplete (missing package.json or server.js).');
-  }
-
-  try {
     copyTree(stagingDir, appDir, null);
   } catch (err) {
     return rollback(`Applying the new files failed: ${err.message}`);
   }
 
+  if (verified) {
+    const t = releaseVerify.verifyTree(appDir, verified.manifest);
+    if (!t.ok) return rollback(`The installed files do not match the signed file list (${describeTree(t)}).`);
+  }
+
+  // The backup holds them, so a rollback (automatic or later) brings them back.
   try {
-    await npmInstall(appDir);
+    for (const rel of dropped.files) fs.rmSync(path.join(appDir, ...rel.split('/')), { force: true });
   } catch (err) {
-    return rollback(`"npm install" failed on the new version: ${(err.stderr || err.message).toString().slice(0, 2000)}`);
+    return rollback(`Removing files the new release no longer ships failed: ${err.message}`);
+  }
+
+  try {
+    modulesSaved = await installDepsKeepingOld(appDir, savedModules);
+  } catch (err) {
+    // installDepsKeepingOld already put the old node_modules back.
+    modulesSaved = null;
+    return rollback(`Installing the pinned dependencies failed on the new version: ${(err.stderr || err.message).toString().slice(0, 2000)}`);
   }
 
   try {
@@ -459,6 +719,7 @@ async function doApplyUpdate({ tag, appDir } = {}) {
   }
 
   cleanupTmp();
+  if (modulesSaved) { try { fs.rmSync(modulesSaved, { recursive: true, force: true }); } catch (_) {} }
   pruneUpdateBackups(backupsRoot);
 
   return {
@@ -467,6 +728,12 @@ async function doApplyUpdate({ tag, appDir } = {}) {
     newVersion,
     tagName: release.tagName,
     backup: path.basename(backupDir),
+    // How this release was checked, for the admin's confirmation message.
+    verified: verified ? { keyId: verified.keyId, keyName: verified.keyName, files: verified.manifest.size } : null,
+    unverified: !verified,
+    // Files the previous release shipped and this one does not, removed.
+    removedFiles: dropped.files,
+    removedFilesNote: dropped.note,
   };
 }
 
@@ -494,12 +761,16 @@ async function doRollbackToBackup(backupName, appDir) {
     return { ok: false, error: `Backup "${backupName}" was not found.` };
   }
 
+  const savedModules = path.join(backupsRoot, `.node_modules-rollback-${Date.now()}`);
+  let saved = null;
   try {
     copyTree(backupDir, appDir, APP_BACKUP_EXCLUDE);
-    await npmInstall(appDir);
+    saved = await installDepsKeepingOld(appDir, savedModules);
     await validateIn(appDir);
   } catch (err) {
     return { ok: false, error: `Rollback to "${backupName}" failed: ${(err.stderr || err.message).toString().slice(0, 2000)}` };
+  } finally {
+    if (saved) { try { fs.rmSync(saved, { recursive: true, force: true }); } catch (_) {} }
   }
 
   return { ok: true, restoredFrom: backupName, newVersion: getCurrentVersion(appDir) };
@@ -518,4 +789,8 @@ module.exports = {
   applyUpdate,
   rollbackToBackup,
   listBackups,
+  LEGACY_TAGS,
+  fetchVerifiedRelease,
+  verifyInstalled,
+  _net: net,
 };

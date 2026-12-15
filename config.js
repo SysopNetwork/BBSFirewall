@@ -14,6 +14,7 @@ require('dotenv').config({ quiet: true, override: true });
 // duplicating the .admin-security.json path constant. security.js does no
 // crypto work just to answer secretsExist(), so this stays a fast require.
 const security = require('./security');
+const backendGuard = require('./backend-guard');
 
 // Valid per-proxy file-logging verbosity tiers, lowest to highest.
 const FILE_LOG_LEVELS = ['off', 'blocked', 'connections', 'info', 'debug'];
@@ -29,12 +30,37 @@ function resolveProxyLog(prefix) {
   };
 }
 
+// Where the fTelnet proxy's wss:// certificate comes from, in order of
+// preference. FTELNET_CERT_PATH/KEY_PATH set = only that. Otherwise its own
+// Let's Encrypt certificate (certs/ftelnet/, issued by setup-certs.sh
+// --ftelnet) once it exists, else the port-443 redirect's certificate, which
+// is normally issued for the BBS's public hostname. `get` reads a setting, so
+// the config editor can resolve the same list from the saved .env.
+function ftelnetCertPairs(get) {
+  const cert = get('FTELNET_CERT_PATH');
+  const key = get('FTELNET_KEY_PATH');
+  if (cert || key) {
+    return [{ source: 'custom', cert: cert || './certs/ftelnet/fullchain.pem', key: key || './certs/ftelnet/privkey.pem' }];
+  }
+  return [
+    { source: 'ftelnet', cert: './certs/ftelnet/fullchain.pem', key: './certs/ftelnet/privkey.pem' },
+    { source: 'redirect', cert: get('HTTPS_CERT_PATH') || './certs/fullchain.pem', key: get('HTTPS_KEY_PATH') || './certs/privkey.pem' },
+  ];
+}
+
 const config = {
   // Port to listen on for incoming telnet connections
   listenPort: parseInt(process.env.LISTEN_PORT || '23', 10),
 
   // Backend BBS server to forward connections to
   backendHost: process.env.BACKEND_HOST || '127.0.0.1',
+  // Backend address guard (backend-guard.js): no backend may be a link-local
+  // or cloud metadata address (on unless BACKEND_BLOCK_METADATA=false), nor
+  // anything in BACKEND_BLOCKED_ADDRESSES.
+  backendGuard: {
+    blockMetadata: process.env.BACKEND_BLOCK_METADATA !== 'false',
+    extra: (process.env.BACKEND_BLOCKED_ADDRESSES || '').split(',').map((s) => s.trim()).filter(Boolean),
+  },
   backendPort: parseInt(process.env.BACKEND_PORT || '2323', 10),
 
   // Encoding-based backend routing (route CP437 and UTF-8 clients to separate ports)
@@ -92,6 +118,9 @@ const config = {
   maxConnectionsPerWindow: parseInt(process.env.MAX_CONNECTIONS_PER_WINDOW || '10', 10),
   rateLimitWindowMs: parseInt(process.env.RATE_LIMIT_WINDOW_MS || '60000', 10),
   rateLimitBlockDurationMs: parseInt(process.env.RATE_LIMIT_BLOCK_DURATION_MS || '300000', 10),
+  // IPv6 callers are counted per network of this size for the rate limit and
+  // MAX_CONNECTIONS_PER_IP (one host normally holds a whole /64). 128 = per address.
+  rateLimitIpv6Prefix: parseInt(process.env.RATE_LIMIT_IPV6_PREFIX || '64', 10),
 
   // PROXY Protocol v1 — prepends the real client IP to the backend TCP stream.
   // Only enable this if your backend BBS (or a companion module) supports PROXY Protocol.
@@ -147,6 +176,10 @@ const config = {
     // (ERR_EMPTY_RESPONSE). Same port — no extra listener. On by default; set
     // CONFIG_EDITOR_HTTP_REDIRECT_ENABLED=false to just drop such requests.
     httpRedirectEnabled: process.env.CONFIG_EDITOR_HTTP_REDIRECT_ENABLED !== 'false',
+    // Send Strict-Transport-Security. Opt-in: browsers then refuse to let
+    // anyone click past a certificate error on this hostname, so an expired
+    // editor certificate would lock the browser out until it is renewed.
+    hsts: process.env.CONFIG_EDITOR_HSTS === 'true',
     // Full OS-level reboot from the Tools tab (Provider / Master Admin only,
     // see config-editor.js's handleRebootServer). Off by default, same
     // opt-in shape as API_ENABLED/SSH_ENABLED/TRIGGER_BLOCK_ENABLED — a
@@ -199,9 +232,38 @@ const config = {
       telnet:            resolveProxyLog('TELNET'),
       ssh:               resolveProxyLog('SSH'),
       'ssh-passthrough': resolveProxyLog('SSH_PASSTHROUGH'),
+      ftelnet:           resolveProxyLog('FTELNET'),
       web:               resolveProxyLog('WEB'),
       'config-editor':   resolveProxyLog('CONFIG_EDITOR'),
     },
+  },
+
+  // fTelnet web terminal proxy (ftelnet.js) - a WebSocket listener speaking
+  // fTelnetProxy's protocol, so the fTelnet HTML5 client can reach the BBS
+  // from a web page. ws:// and wss:// share the one port. Off by default.
+  ftelnet: {
+    enabled: process.env.FTELNET_ENABLED === 'true',
+    listenPort: parseInt(process.env.FTELNET_LISTEN_PORT || '723', 10),
+    // wss:// certificate candidates, first one present wins (see
+    // ftelnetCertPairs below). Re-checked about once a minute, so issuing or
+    // renewing a certificate needs no restart.
+    certPairs: ftelnetCertPairs((k) => process.env[k]),
+    // Domain + contact email the Certificates page's "Issue cert for fTelnet"
+    // button uses (setup-certs.sh --ftelnet).
+    certDomain: process.env.FTELNET_CERT_DOMAIN || '',
+    certEmail: process.env.FTELNET_CERT_EMAIL || '',
+    // Web pages allowed to open the proxy (exact Origin, e.g.
+    // https://www.mybbs.com). Empty = any page. Browsers always send Origin;
+    // other programs can fake it, so this stops other sites embedding your
+    // proxy, not determined callers - the IP checks still apply to everyone.
+    allowedOrigins: (process.env.FTELNET_ALLOWED_ORIGINS || '')
+      .split(',').map((o) => o.trim().toLowerCase().replace(/\/+$/, '')).filter(Boolean),
+    // BBS RLogin port on BACKEND_HOST, for fTelnet's rlogin connection type.
+    // Empty/0 = RLogin refused. Also the port the fTelnet embed must name.
+    // Digits only: parseInt would quietly read "513x" as 513 and "abc" as off.
+    rloginPort: /^\s*$/.test(process.env.FTELNET_RLOGIN_PORT || '') ? 0
+      : (/^\s*\d+\s*$/.test(process.env.FTELNET_RLOGIN_PORT) ? Number(process.env.FTELNET_RLOGIN_PORT) : NaN),
+    rloginProxyProtocol: process.env.FTELNET_RLOGIN_PROXY_PROTOCOL === 'true',
   },
 
   // SSH mode selects what sits on the SSH port:
@@ -264,6 +326,8 @@ const config = {
     // Apply automatically at startup and after each Save (config-editor.js
     // runUfwAutoApply), with stricter rails than a manual Apply.
     autoApply: process.env.UFW_AUTO_APPLY === 'true',
+    // Firewall check: include the kernel network settings (read-only).
+    checkKernel: process.env.FIREWALL_CHECK_KERNEL !== 'false',
     // Push blocklist.txt entries and trigger auto-blocks down as kernel-level
     // `ufw deny` rules (ufw-blocks.js), so blocked callers are dropped even
     // while BBSFirewall itself is restarting. Separate flag, off by default.
@@ -271,8 +335,29 @@ const config = {
     // Cap on pushed block rules - each rule is one more line every packet is
     // checked against, and each ufw add/delete reloads the whole rule set.
     maxBlockRules: parseInt(process.env.UFW_BLOCK_MAX_RULES, 10) || 1000,
+    // Kernel connection-rate limit on the public BBS ports (ufw-ratelimit.js).
+    rateLimit: {
+      enabled: process.env.UFW_RATE_LIMIT_ENABLED === 'true',
+      perMinute: parseInt(process.env.UFW_RATE_LIMIT_PER_MINUTE || '12', 10),
+      burst: parseInt(process.env.UFW_RATE_LIMIT_BURST || '6', 10),
+      // Empty = the BBS's public ports (telnet, SSH, fTelnet, additional listeners).
+      ports: (process.env.UFW_RATE_LIMIT_PORTS || '').split(',').map((s) => s.trim()).filter(Boolean).map((s) => (/^\d+$/.test(s) ? parseInt(s, 10) : NaN)),
+      ipv6Prefix: parseInt(process.env.UFW_RATE_LIMIT_IPV6_PREFIX || '64', 10),
+    },
   },
 };
+
+// Additional listeners (listeners.json, see listeners.js). Kept on the shared
+// config object so ufw.js, ftelnet.js and the editor see the same list;
+// reloadListeners() swaps in a fresh copy after the editor saves the file.
+const listenersFile = require('./listeners');
+function reloadListeners() {
+  const r = listenersFile.loadListeners();
+  config.listeners = r.listeners;
+  config.listenersError = r.error;
+  return r;
+}
+reloadListeners();
 
 function validateConfig() {
   const errors = [];
@@ -289,6 +374,22 @@ function validateConfig() {
     errors.push('BACKEND_HOST is required');
   }
 
+  // Backend guard: list entries must parse, and no literal backend may be in
+  // a blocked range (a hostname is checked when it is resolved, per connection).
+  for (const raw of config.backendGuard.extra) {
+    if (!require('./trustedhosts').parseEntry(raw)) errors.push(`BACKEND_BLOCKED_ADDRESSES entry "${raw}" is not an IP address or CIDR range`);
+  }
+  const guarded = [['BACKEND_HOST', config.backendHost]];
+  if (config.sshMode === 'passthrough') guarded.push(['SSH_BACKEND_HOST', config.sshBackendHost]);
+  for (const l of (config.listeners || []).filter((x) => x.enabled)) guarded.push([`Listener "${l.name}" backend host`, l.backendHost]);
+  for (const [name, host] of guarded) {
+    const why = backendGuard.blockedReason(host, config);
+    if (why) errors.push(`${name}: ${why}. Change it, or adjust BACKEND_BLOCK_METADATA / BACKEND_BLOCKED_ADDRESSES (Global Admin).`);
+  }
+
+  if (!(config.rateLimitIpv6Prefix >= 32 && config.rateLimitIpv6Prefix <= 128)) {
+    errors.push('RATE_LIMIT_IPV6_PREFIX must be between 32 and 128 (128 = count each IPv6 address on its own)');
+  }
   if (config.maxConnectionsPerWindow < 1) {
     errors.push('MAX_CONNECTIONS_PER_WINDOW must be at least 1');
   }
@@ -358,11 +459,34 @@ function validateConfig() {
   if (config.webRedirectEnabled) listeners.push(['the HTTP redirect (port 80)', 80]);
   if (config.httpsRedirectEnabled) listeners.push(['HTTPS_REDIRECT_PORT', config.httpsRedirectPort]);
   if (config.configEditor.enabled) listeners.push(['CONFIG_EDITOR_PORT', config.configEditor.port]);
+  if (config.ftelnet.enabled) listeners.push(['FTELNET_LISTEN_PORT', config.ftelnet.listenPort]);
   listeners.forEach(([name, port], i) => {
     for (const [other, otherPort] of listeners.slice(0, i)) {
       if (port === otherPort) errors.push(`${name} must differ from ${other} (both use port ${port})`);
     }
   });
+
+  // Additional listeners: their own checks, then against the ports above.
+  if (config.listenersError) {
+    errors.push(config.listenersError);
+  } else {
+    errors.push(...listenersFile.validateListeners(config.listeners));
+    const on = config.listeners.filter((l) => l.enabled);
+    const ownPorts = new Set([...listeners.map(([, port]) => port), ...on.map((l) => l.port)]);
+    for (const l of on) {
+      const clash = listeners.find(([, port]) => port === l.port);
+      if (clash) errors.push(`Listener "${l.name}": port ${l.port} is already used by ${clash[0]}`);
+      if (config.ufw.enabled && l.port === config.ufw.adminSshPort) {
+        errors.push(`Listener "${l.name}": port ${l.port} is HOST_ADMIN_SSH_PORT`);
+      }
+      if (listenersFile.loopsBack(l, ownPorts)) {
+        errors.push(`Listener "${l.name}": backend ${l.backendHost}:${l.backendPort} is this firewall itself`);
+      }
+      if (l.type === 'ssh-terminate' && !config.sshHostKey) {
+        errors.push(`Listener "${l.name}": SSH terminate needs SSH_HOST_KEY`);
+      }
+    }
+  }
 
   if (!Number.isInteger(config.backendConnectTimeout) || config.backendConnectTimeout < 0) {
     errors.push('BACKEND_CONNECT_TIMEOUT_MS must be 0 (disabled) or a positive integer');
@@ -402,6 +526,23 @@ function validateConfig() {
     }
   }
 
+  if (config.ftelnet.enabled) {
+    const f = config.ftelnet;
+    if (!Number.isInteger(f.listenPort) || f.listenPort < 1 || f.listenPort > 65535) {
+      errors.push('FTELNET_LISTEN_PORT must be between 1 and 65535');
+    }
+    if (!Number.isInteger(f.rloginPort) || f.rloginPort < 0 || f.rloginPort > 65535) {
+      errors.push('FTELNET_RLOGIN_PORT must be empty/0 (RLogin off) or between 1 and 65535');
+    } else if (f.rloginPort && (f.rloginPort === config.backendPort || f.rloginPort === config.listenPort)) {
+      errors.push('FTELNET_RLOGIN_PORT must differ from BACKEND_PORT and LISTEN_PORT (those ports mean telnet)');
+    }
+    for (const o of f.allowedOrigins) {
+      if (!/^https?:\/\/[^/\s]+$/.test(o)) {
+        errors.push(`FTELNET_ALLOWED_ORIGINS entry "${o}" must look like https://www.example.com (scheme + host[:port], no path)`);
+      }
+    }
+  }
+
   // Validate file-logging verbosity levels
   if (config.fileLog.enabled) {
     if (!FILE_LOG_LEVELS.includes(config.fileLog.defaultLevel)) {
@@ -435,6 +576,7 @@ function validateConfig() {
       if (config.sshMode && config.sshMode !== 'off') publicPorts.push(['SSH_LISTEN_PORT', config.sshListenPort]);
       if (config.webRedirectEnabled) publicPorts.push(['the HTTP redirect (port 80)', 80]);
       if (config.httpsRedirectEnabled) publicPorts.push(['HTTPS_REDIRECT_PORT', config.httpsRedirectPort || 443]);
+      if (config.ftelnet.enabled) publicPorts.push(['FTELNET_LISTEN_PORT', config.ftelnet.listenPort]);
       for (const [name, port] of publicPorts) {
         if (port === admin) errors.push(`${name} must differ from HOST_ADMIN_SSH_PORT (${admin})`);
       }
@@ -454,6 +596,16 @@ function validateConfig() {
   if (config.ufw.maxBlockRules < 1 || config.ufw.maxBlockRules > 10000) {
     errors.push('UFW_BLOCK_MAX_RULES must be between 1 and 10000');
   }
+  const rl = config.ufw.rateLimit;
+  if (rl.enabled && !config.ufw.enabled) errors.push('UFW_RATE_LIMIT_ENABLED requires UFW_ENABLED=true');
+  if (!(rl.perMinute >= 1 && rl.perMinute <= 10000)) errors.push('UFW_RATE_LIMIT_PER_MINUTE must be between 1 and 10000');
+  if (!(rl.burst >= 1 && rl.burst <= 10000)) errors.push('UFW_RATE_LIMIT_BURST must be between 1 and 10000');
+  if (!(rl.ipv6Prefix >= 32 && rl.ipv6Prefix <= 128)) errors.push('UFW_RATE_LIMIT_IPV6_PREFIX must be between 32 and 128');
+  for (const p of rl.ports) {
+    if (!(Number.isInteger(p) && p >= 1 && p <= 65535)) { errors.push('UFW_RATE_LIMIT_PORTS must be port numbers, comma-separated'); break; }
+    if (p === config.ufw.adminSshPort) errors.push(`UFW_RATE_LIMIT_PORTS must not include the admin SSH port (${p})`);
+    if (config.configEditor.enabled && p === config.configEditor.port) errors.push(`UFW_RATE_LIMIT_PORTS must not include the config editor port (${p})`);
+  }
 
   if (errors.length > 0) {
     throw new Error('Configuration validation failed:\n' + errors.join('\n'));
@@ -462,4 +614,4 @@ function validateConfig() {
   return true;
 }
 
-module.exports = { config, validateConfig };
+module.exports = { config, validateConfig, ftelnetCertPairs, reloadListeners };

@@ -1,0 +1,20 @@
+# BBSFirewall - rotation for pm2's copy of the console output.
+# Installed as /etc/logrotate.d/bbsfirewall by setup-logrotate.sh.
+#
+# BBSFirewall's own daily log files (LOG_DIR) are pruned by BBSFirewall itself
+# (LOG_RETENTION_DAYS). pm2 also keeps everything the process prints, in
+# ~/.pm2/logs, and never trims it - left alone it grows until the disk fills.
+#
+# Checked daily by the system's logrotate: rotated once a week, or sooner when
+# a file passes 50 MB; four compressed copies are kept. copytruncate copies the
+# file and empties it in place, so the running BBSFirewall keeps writing to the
+# same open file and nothing restarts.
+/root/.pm2/logs/bbsfirewall-*.log {
+    weekly
+    maxsize 50M
+    rotate 4
+    compress
+    missingok
+    notifempty
+    copytruncate
+}

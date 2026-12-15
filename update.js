@@ -14,6 +14,7 @@
  *   node update.js --restart     also skip the "restart now?" confirmation
  *   node update.js --rollback           list available backups
  *   node update.js --rollback <name>    restore that backup
+ *   node update.js --verify      check the installed files against the release's signed file list
  *
  * https://github.com/SysopNetwork/BBSFirewall
  */
@@ -30,6 +31,7 @@ const CHECK_ONLY = args.includes('--check');
 const SKIP_CONFIRM = args.includes('--yes');
 const SKIP_RESTART_CONFIRM = args.includes('--restart');
 const ROLLBACK_IDX = args.indexOf('--rollback');
+const VERIFY_ONLY = args.includes('--verify');
 
 const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
 // See setup-admin.js for why this uses the async-iterator protocol instead of
@@ -116,6 +118,21 @@ async function main() {
     return;
   }
 
+  if (VERIFY_ONLY) {
+    const r = await updater.verifyInstalled(APP_DIR);
+    if (r.ok) {
+      console.log(`All ${r.checked} files of v${r.version} match the signed release (${r.keyName} key ${r.keyId}).`);
+      return;
+    }
+    console.error(r.error);
+    if (r.verifiable) {
+      for (const f of r.missing) console.error(`  missing: ${f}`);
+      for (const f of r.changed) console.error(`  altered: ${f}`);
+    }
+    process.exitCode = 1;
+    return;
+  }
+
   const current = updater.getCurrentVersion(APP_DIR);
   console.log(`Current version: v${current}`);
   console.log('Checking GitHub for the latest release...\n');
@@ -158,7 +175,7 @@ async function main() {
     process.exit(0);
   }
 
-  console.log('\nBacking up, downloading, and applying the update - this can take a minute...');
+  console.log('\nDownloading and verifying, then backing up and applying the update - this can take a minute...');
   const result = await updater.applyUpdate({ appDir: APP_DIR });
   if (!result.ok) {
     console.error('\nUpdate failed: ' + result.error);
@@ -166,6 +183,14 @@ async function main() {
   }
 
   console.log(`\nUpdated: v${result.previousVersion} -> v${result.newVersion}`);
+  console.log(result.verified
+    ? `Release signature verified (${result.verified.keyName} key ${result.verified.keyId}); all ${result.verified.files} files match the signed list.`
+    : 'This release is from before releases were signed, so it was NOT verified.');
+  if (result.removedFiles && result.removedFiles.length) {
+    console.log(`Removed ${result.removedFiles.length} file(s) the new release no longer ships: ${result.removedFiles.join(', ')}`);
+  } else if (result.removedFilesNote) {
+    console.log(`Files the new release no longer ships were left in place (${result.removedFilesNote}).`);
+  }
   console.log(`Backup kept at update-backups/${result.backup} (roll back with: node update.js --rollback ${result.backup})`);
 
   await maybeRestart();

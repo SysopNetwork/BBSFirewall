@@ -18,7 +18,10 @@ const { handleConnection } = require('./proxy');
 const { initializeGeoIP } = require('./geoip');
 const { initializeIPFilter } = require('./ipfilter');
 const ufwBlocks = require('./ufw-blocks');
+const ufwRateLimit = require('./ufw-ratelimit');
 const { startSSHServer } = require('./ssh');
+const { startFtelnetServer } = require('./ftelnet');
+const { ListenerManager } = require('./listener-manager');
 const { startWebRedirectServer, stopWebRedirectServer } = require('./web-redirect');
 const { startConfigEditorServer, stopConfigEditorServer } = require('./config-editor');
 
@@ -27,7 +30,22 @@ class BBSFirewall {
     this.server = null;
     this.sshServer = null;
     this.sshPassthroughServer = null;
+    this.ftelnetServer = null;
+    this.listeners = new ListenerManager(this, config);
     this.activeConnections = 0;
+  }
+
+  // Re-read listeners.json and reconcile the running extra listeners with it
+  // (config editor, after a Save). Returns their status.
+  applyListeners() {
+    const { reloadListeners } = require('./config');
+    const r = reloadListeners();
+    if (r.error) {
+      logger.error(`Additional listeners not changed: ${r.error}`);
+    } else {
+      this.listeners.apply(config.listeners);
+    }
+    return this.listeners.status();
   }
 
   async start() {
@@ -52,6 +70,8 @@ class BBSFirewall {
     const ipFilter = initializeIPFilter(config);
     // Kernel-level block push (UFW_PUSH_BLOCKS) — a no-op subscriber when off.
     ufwBlocks.start(ipFilter);
+    // Kernel connection-rate limit (UFW_RATE_LIMIT_ENABLED) - removes its rules when off.
+    ufwRateLimit.start(config, ipFilter);
     // Daily is plenty (retention granularity is whole days anyway) and this
     // runs independently of the config editor, so pruning still happens even
     // with CONFIG_EDITOR_ENABLED=false.
@@ -101,6 +121,14 @@ class BBSFirewall {
       configLog.sshBackend = `${config.sshBackendHost}:${config.sshBackendPort}`;
     }
 
+    configLog.ftelnetEnabled = config.ftelnet.enabled;
+    if (config.ftelnet.enabled) {
+      configLog.ftelnetListenPort = config.ftelnet.listenPort;
+      configLog.ftelnetRloginPort = config.ftelnet.rloginPort || 'off';
+      configLog.ftelnetAllowedOrigins = config.ftelnet.allowedOrigins.length
+        ? config.ftelnet.allowedOrigins.join(', ') : 'any';
+    }
+
     logger.info('Configuration:', configLog);
 
     if (config.ufw.limitAdminSshIgnored) {
@@ -128,6 +156,18 @@ class BBSFirewall {
     });
 
     this.startSSH();
+
+    // Additional listeners (listeners.json). validateConfig() above already
+    // checked them against every other port.
+    const extra = config.listeners.filter((l) => l.enabled);
+    if (extra.length) {
+      logger.info(`Additional listeners: ${extra.map((l) => `${l.name} (${l.type} :${l.port})`).join(', ')}`);
+    }
+    this.listeners.apply(config.listeners);
+
+    // fTelnet web terminal (WebSocket) proxy, if enabled. Counts against the
+    // same MAX_CONNECTIONS as telnet and SSH.
+    this.ftelnetServer = startFtelnetServer(config, this);
 
     // Start web redirect server if enabled
     startWebRedirectServer();
@@ -251,6 +291,20 @@ class BBSFirewall {
           onClose();
         });
       }
+
+      if (this.ftelnetServer) {
+        serversToClose++;
+        this.ftelnetServer.close(() => {
+          logger.info('fTelnet proxy closed');
+          onClose();
+        });
+      }
+
+      serversToClose++;
+      this.listeners.closeAll(() => {
+        logger.info('Additional listeners closed');
+        onClose();
+      });
 
       if (serversToClose === 0) {
         fileLogger.closeAll();

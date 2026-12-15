@@ -10,6 +10,7 @@
 #   bash setup-certs.sh yourdomain.com
 #   bash setup-certs.sh yourdomain.com --email you@example.com
 #   bash setup-certs.sh yourdomain.com --renew
+#   bash setup-certs.sh ws.yourdomain.com --ftelnet   (certificate for the fTelnet proxy)
 #
 # Requirements:
 #   - BBSFirewall must be running with WEB_REDIRECT_ENABLED=true
@@ -48,11 +49,13 @@ die()   { echo -e "${RED}[ERROR]${NC} $*" >&2; exit 1; }
 DOMAIN=""
 EMAIL=""
 RENEW=false
+TARGET=redirect
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --email) EMAIL="$2"; shift 2 ;;
     --renew) RENEW=true; shift ;;
+    --ftelnet) TARGET=ftelnet; shift ;;
     -*) die "Unknown option: $1" ;;
     *)  DOMAIN="$1"; shift ;;
   esac
@@ -128,6 +131,17 @@ fi
 # ---------------------------------------------------------------------------
 # Fresh cert issuance
 # ---------------------------------------------------------------------------
+# Each target has its own certbot lineage and its own copy in certs/, so the
+# web redirect and the fTelnet proxy can use different hostnames.
+if [[ "$TARGET" == "ftelnet" ]]; then
+  CERT_NAME="bbsfirewall-ftelnet"
+  DEST_DIR="$CERTS_DIR/ftelnet"
+  HOOK_FILE="/etc/letsencrypt/renewal-hooks/deploy/bbsfirewall-ftelnet-reload.sh"
+else
+  CERT_NAME="bbsfirewall-web-redirect"
+  DEST_DIR="$CERTS_DIR"
+  HOOK_FILE="/etc/letsencrypt/renewal-hooks/deploy/bbsfirewall-reload.sh"
+fi
 info "Domain: $DOMAIN"
 info "Webroot: $WEBROOT"
 
@@ -171,7 +185,7 @@ CERTBOT_ARGS=(
   --domain "$DOMAIN"
   --agree-tos
   --non-interactive
-  --cert-name "bbsfirewall-web-redirect"
+  --cert-name "$CERT_NAME"
 )
 
 # Email is optional but highly recommended — it gets you expiry warnings
@@ -183,12 +197,12 @@ else
   CERTBOT_ARGS+=(--register-unsafely-without-email)
 fi
 
-# Renewal hook: copies each renewed cert in and restarts BBSFirewall. Written
-# before certbot runs, because reissuing an existing certificate fires it.
-bash "$BBSFW_DIR/cert-hooks.sh" install redirect
-HOOK_FILE="/etc/letsencrypt/renewal-hooks/deploy/bbsfirewall-reload.sh"
+# Renewal hook: copies each renewed cert in (and restarts BBSFirewall, except
+# for fTelnet, which reloads on its own). Written before certbot runs, because
+# reissuing an existing certificate fires it.
+bash "$BBSFW_DIR/cert-hooks.sh" install "$TARGET"
 
-CERT_DIR="/etc/letsencrypt/live/bbsfirewall-web-redirect"
+CERT_DIR="/etc/letsencrypt/live/$CERT_NAME"
 # live/ links to the newest archive copy; if the link target is unchanged after
 # certbot, it kept the existing certificate ("not yet due for renewal").
 BEFORE="$(readlink -f "$CERT_DIR/fullchain.pem" 2>/dev/null || true)"
@@ -213,11 +227,11 @@ fi
 # We copy (not symlink) so BBSFirewall can read them without root privileges.
 # A renewal hook below keeps the copies up to date automatically.
 # ---------------------------------------------------------------------------
-mkdir -p "$CERTS_DIR"
-cp "$CERT_DIR/fullchain.pem" "$CERTS_DIR/fullchain.pem"
-cp "$CERT_DIR/privkey.pem"   "$CERTS_DIR/privkey.pem"
-chmod 640 "$CERTS_DIR/privkey.pem"
-ok "Certificates copied to $CERTS_DIR"
+mkdir -p "$DEST_DIR"
+cp "$CERT_DIR/fullchain.pem" "$DEST_DIR/fullchain.pem"
+cp "$CERT_DIR/privkey.pem"   "$DEST_DIR/privkey.pem"
+chmod 640 "$DEST_DIR/privkey.pem"
+ok "Certificates copied to $DEST_DIR"
 
 # ---------------------------------------------------------------------------
 # Show the .env settings the sysop needs to add
@@ -233,7 +247,11 @@ echo "  ======================================================"
 echo ""
 # The Tools tab sets BBSFW_SKIP_RESTART and loads the certificate itself (or
 # says when a restart is needed), so the first-time setup steps don't apply.
-if [[ -z "${BBSFW_SKIP_RESTART:-}" ]]; then
+if [[ "$TARGET" == "ftelnet" ]]; then
+  echo "  The fTelnet proxy loads this certificate within a minute. No .env change"
+  echo "  is needed unless FTELNET_CERT_PATH points somewhere else."
+  echo ""
+elif [[ -z "${BBSFW_SKIP_RESTART:-}" ]]; then
   echo "  If this is a new setup, add these lines to your .env to enable HTTPS redirect:"
   echo ""
   echo -e "  ${GRN}HTTPS_REDIRECT_ENABLED=true${NC}"
@@ -248,7 +266,11 @@ if [[ -z "${BBSFW_SKIP_RESTART:-}" ]]; then
 fi
 echo "  Renewal is automatic via certbot's built-in timer."
 echo "  The renewal hook at $HOOK_FILE"
-echo "  will copy the new cert and restart BBSFirewall for you."
+if [[ "$TARGET" == "ftelnet" ]]; then
+  echo "  will copy the new cert in; the fTelnet proxy picks it up by itself."
+else
+  echo "  will copy the new cert and restart BBSFirewall for you."
+fi
 echo ""
 echo "  To renew manually at any time:"
 echo "    bash $BBSFW_DIR/setup-certs.sh $DOMAIN --renew"

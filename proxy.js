@@ -16,6 +16,7 @@ const { getIPFilter } = require('./ipfilter');
 const metrics = require('./metrics');
 const { detectFromTelnetNegotiation, getBackendPortForEncoding } = require('./encoding-detector');
 const { buildHeader: buildProxyHeader } = require('./proxy-protocol');
+const backendGuard = require('./backend-guard');
 
 class ProxyConnection {
   constructor(clientSocket, backendHost, backendPort, options = {}) {
@@ -39,7 +40,12 @@ class ProxyConnection {
     // connect(). this.triggerScanner (ipfilter.createTriggerScanner) covers the
     // first TRIGGER_SCAN_BYTES the client sends; once it fills, scanning stops
     // for the rest of the session.
-    this.triggerScan = config.triggerBlock.enabled && (options.proxyName || 'telnet') === 'telnet';
+    // An additional listener says for itself (RLogin is plaintext too).
+    this.triggerScan = config.triggerBlock.enabled && (options.triggerScan !== undefined
+      ? options.triggerScan
+      : (options.proxyName || 'telnet') === 'telnet');
+    // Additional listeners name themselves in the connection log line.
+    this.label = options.label || null;
     this.triggerScanner = null;
 
     // Per-proxy behavior. The SSH passthrough forwards encrypted bytes, so it
@@ -81,7 +87,8 @@ class ProxyConnection {
 
     this.clientIp = clientIp;
 
-    this.log.connection(`[${this.connectionId}] New connection from ${this.clientAddress}`);
+    this.log.connection(`[${this.connectionId}] New connection from ${this.clientAddress}` +
+      (this.label ? ` on listener "${this.label}" (port ${this.clientSocket.localPort})` : ''));
 
     const ipFilter = getIPFilter();
     let isWhitelisted = false;
@@ -148,10 +155,9 @@ class ProxyConnection {
       }, config.backendConnectTimeout);
     }
 
-    this.backendSocket = net.createConnection({
-      host: this.backendHost,
-      port: actualBackendPort,
-    }, () => {
+    // Through the backend guard: a refused address (cloud metadata etc.)
+    // arrives as a normal socket error and is logged by setupErrorHandlers.
+    this.backendSocket = backendGuard.createConnection(config, this.backendHost, actualBackendPort, () => {
       if (this.connectTimer) { clearTimeout(this.connectTimer); this.connectTimer = null; }
       const backendAddr = `${this.backendSocket.remoteAddress}:${this.backendSocket.remotePort}`;
       const localAddr = `${this.backendSocket.localAddress}:${this.backendSocket.localPort}`;
@@ -278,7 +284,8 @@ class ProxyConnection {
     });
 
     this.backendSocket.on('error', (err) => {
-      this.log.error(`[${this.connectionId}] Backend socket error: ${err.message}`);
+      if (err.code === 'EBACKENDBLOCKED') this.log.blocked(`[${this.connectionId}] ${err.message}`);
+      else this.log.error(`[${this.connectionId}] Backend socket error: ${err.message}`);
       this.cleanup('backend-error');
     });
   }
@@ -325,7 +332,7 @@ class ProxyConnection {
  * @param {net.Socket} clientSocket
  * @param {string} backendHost
  * @param {number} backendPort
- * @param {{proxyName?: string, encodingDetection?: boolean, proxyProtocol?: boolean}} [options]
+ * @param {{proxyName?: string, encodingDetection?: boolean, proxyProtocol?: boolean, triggerScan?: boolean, label?: string}} [options]
  */
 function handleConnection(clientSocket, backendHost, backendPort, options = {}) {
   const proxy = new ProxyConnection(clientSocket, backendHost, backendPort, options);

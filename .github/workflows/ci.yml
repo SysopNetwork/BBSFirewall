@@ -1,0 +1,36 @@
+# Every push and pull request: the pinned dependencies install, every file
+# parses (including the config editor's inline page scripts), and no known
+# high-severity advisory affects a runtime dependency.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '18'
+
+      - run: npm ci --omit=dev
+
+      - name: Syntax check
+        run: |
+          for f in *.js scripts/*.js; do node --check "$f"; done
+          bash -n install.sh
+          node scripts/check-installer-keys.js
+          node -e 'const s=require("./config-editor-ui").appPage({csrf:"x".repeat(64),username:"a",nonce:"n"});for(const m of s.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g))new Function(m[1]);console.log("page scripts parse")'
+
+      - name: Dependency advisories
+        run: npm audit --omit=dev --audit-level=high

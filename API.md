@@ -108,13 +108,13 @@ rather than failing — but API clients should call `https://` directly.
 | Method + path | Purpose | Body |
 |---|---|---|
 | `GET /api/config` | Full `.env` (grouped, with current values), the list-file contents, and process status | — |
-| `GET /api/health` | Cert / SSH host key / GeoIP / certbot health (the Tools tab) | — |
+| `GET /api/health` | Cert / SSH host key / GeoIP / certbot health | — |
 | `GET /api/stats` | Live host + firewall metrics | — |
 | `POST /api/save` | Write `.env` and/or the list files | JSON, see below |
 | `POST /api/restart` | `pm2 restart` the firewall | `{}` or `{"keepSession": false}` |
 | `POST /api/geoip` | Download / update the MaxMind GeoLite2 database | `{"action": "download"}` \| `{"action": "update"}` |
 | `POST /api/sshkey` | Generate the SSH host key (terminate mode) | `{"type": "rsa"\|"ed25519", "overwrite": false}` |
-| `POST /api/cert` | Issue a Let's Encrypt certificate | `{"target": "editor"\|"redirect"}` |
+| `POST /api/cert` | Issue a Let's Encrypt certificate | `{"target": "editor"\|"redirect"\|"ftelnet"}` |
 | `GET /api/update/check` | Check GitHub for a newer release | — |
 | `POST /api/update/apply` | Download and apply an update, then restart | `{}` or `{"tag": "v1.4.0", "keepSession": false}` |
 | `POST /api/update/rollback` | Restore a previous update backup, then restart | `{"backup": "pre-update-1.3.7-…"}` |
@@ -161,6 +161,16 @@ All responses are `application/json`.
     "trustedhosts": { "path": "./trustedhosts.txt", "content": "…", "exists": true },
     "triggers":     { "path": "./triggers.txt",     "content": "…", "exists": true },
     "apihosts":     { "path": "./api-trustedhosts.txt", "content": "…", "exists": true }
+  },
+  "listeners": {                // additional listeners, as saved in listeners.json
+    "items": [ { "id": "doors", "name": "Door games", "enabled": true, "type": "telnet", "port": 2323,
+                 "backendHost": "127.0.0.1", "backendPort": 2324, "proxyProtocol": false, "maxConnections": 0 } ],
+    "base": "…",                // the file's text, send back as listenersBase
+    "error": null,              // set when listeners.json cannot be read
+    "status": [ { "id": "doors", "name": "Door games", "type": "telnet", "port": 2323, "up": true,
+                  "state": "listening", "error": null, "active": 1 } ],   // as running now
+    "types": { "telnet": "Telnet", "rlogin": "RLogin", "ssh-passthrough": "SSH passthrough", "ssh-terminate": "SSH terminate" },
+    "max": 32
   },
   "status": {
     "pid": 1908,
@@ -226,9 +236,19 @@ are cached 4s and run concurrently.
       "trackedIPs": 0, "activeIPConnections": 0, "triggerCount": 30, "autoBlocked": 0
     }
   },
-  "geoip": { "dbPath": "…", "exists": true, "sizeBytes": 8590103, "ageDays": 8, "licenseKeySet": true }
+  "geoip": { "dbPath": "…", "exists": true, "sizeBytes": 8590103, "ageDays": 8, "licenseKeySet": true },
+  "services": [
+    { "id": "telnet", "label": "Telnet", "ports": [23], "enabled": true, "up": true },
+    { "id": "ssh", "label": "SSH", "detail": "passthrough", "ports": [22], "enabled": true, "up": true },
+    { "id": "ftelnet", "label": "fTelnet", "ports": [723], "enabled": false, "up": false }
+  ]
 }
 ```
+
+`services` describes the running process (one entry each for telnet, SSH, fTelnet, the web
+redirect, the config editor, the Management API and UFW management). `up` comes from the real
+listeners, so a port that failed to bind shows `"enabled": true, "up": false`. A setting saved
+but not yet restarted still shows its old state.
 
 ### `POST /api/save`
 
@@ -257,6 +277,15 @@ Send only the keys you want to change. This is the exact body the editor UI send
   "Whitelist my IP") are kept after your text. If the file changed on disk in any other
   way, nothing is saved and the response is `409` — read it again and redo the edit.
   Without `filesBase`, the submitted text replaces the file outright.
+- `listeners` (optional) — the **complete** list of additional listeners, each shaped
+  like `listeners.items` in `GET /api/config`. Leave it out to keep the list unchanged.
+  A list equal to the saved one writes nothing. Otherwise it is checked (fields, no
+  duplicate ports, no clash with any port `.env` opens, no backend pointing back at the
+  firewall), written to `listeners.json` and applied live. If `.env` also changes in
+  the same save, the listeners are applied at the restart instead. The response has
+  `listenersChanged` and `listenersApplied`.
+- `listenersBase` (optional) — `listeners.base` as you read it. If `listeners.json`
+  changed on disk since then, nothing is saved and the response is `409`.
 - List-file paths (`WHITELIST_PATH`, `BLOCKLIST_PATH`, `TRIGGER_LIST_PATH`,
   `CONFIG_EDITOR_TRUSTEDHOSTS_PATH`, `API_TRUSTEDHOSTS_PATH`) must name a `.txt` file inside
   the BBSFirewall folder, and `LOG_DIR` a folder inside it; a changed value outside that
@@ -308,12 +337,13 @@ one gets `429` (see below).
 { "ok": true, "output": "…", "sshHostKey": { "exists": true, "fingerprint": "SHA256:…", "type": "ED25519" },
   "note": "Set SSH_MODE=terminate (if not already) and restart to use it." }
 
-// POST /api/cert {"target":"editor"}   (needs CONFIG_EDITOR_CERT_DOMAIN set + saved)
+// POST /api/cert {"target":"editor"}   (needs CONFIG_EDITOR_CERT_DOMAIN set + saved;
+//   "redirect" needs HTTPS_CERT_DOMAIN, "ftelnet" needs FTELNET_CERT_DOMAIN)
 { "ok": true, "target": "editor", "domain": "admin.example.com", "exitCode": 0,
   "certbotInstalled": true, "output": "…", "health": { /* buildHealth() */ } }
 ```
 
-### `GET /api/update/check`, `POST /api/update/apply`, `POST /api/update/rollback`
+### `GET /api/update/check`, `POST /api/update/apply`, `POST /api/update/rollback`, `GET /api/update/verify`
 
 Self-update, Linux-only (see `updater.js` and the "Updating" section of the README) — a
 Windows host or one without `tar` gets `platformSupported: false` / `tarAvailable: false`
@@ -330,14 +360,32 @@ runs at a time.
   "platformSupported": true, "tarAvailable": true,
   "backups": ["pre-update-1.3.6-2026-…"] }
 
-// POST /api/update/apply {}
-{ "ok": true, "previousVersion": "1.3.7", "newVersion": "1.4.0", "tagName": "v1.4.0",
-  "backup": "pre-update-1.3.7-2026-…", "restarting": true, "keepSession": true,
-  "message": "Updated to v1.4.0. Restarting — …" }
+// POST /api/update/apply {}            (optional: "tag": "v2.0.1", "allowUnverified": true)
+{ "ok": true, "previousVersion": "2.0.0", "newVersion": "2.0.1", "tagName": "v2.0.1",
+  "backup": "pre-update-2.0.0-2026-…", "restarting": true, "keepSession": true,
+  "verified": { "keyId": "0123456789abcdef", "keyName": "primary", "files": 61 }, "unverified": false,
+  "message": "Updated to v2.0.1. Signature verified (primary key), 61 files checked. Restarting — …" }
+
+// A release from v2.0.0 on must be signed. If the signature, the tarball checksum or
+// any file fails, nothing is changed (no backup is even taken):
+{ "ok": false, "error": "The release is not signed by a BBSFirewall release key.\n\nNothing was changed." }
+
+// A release from before v2.0.0 (unsigned) is refused unless named by tag WITH
+// "allowUnverified": true; it then installs with "verified": null, "unverified": true.
+{ "ok": false, "unverified": true, "error": "v1.5.2 is from before BBSFirewall releases were signed, …" }
 
 // A failed apply automatically restores the pre-update backup and does NOT restart:
 { "ok": false, "error": "npm install failed on the new version: …\n\nRestored the previous version (v1.3.7) automatically.",
   "backup": "pre-update-1.3.7-2026-…", "restored": true }
+
+// GET /api/update/verify — read-only: the installed files vs the signed file list of
+// the running version. Files that are not part of a release (.env, lists, node_modules)
+// are not compared.
+{ "ok": true, "verifiable": true, "version": "2.0.1", "keyId": "0123456789abcdef", "keyName": "primary",
+  "checked": 61, "missing": [], "changed": [], "error": null }
+{ "ok": false, "verifiable": true, "version": "2.0.1", …, "changed": ["proxy.js"],
+  "error": "Installed files differ from the signed v2.0.1 release (altered: proxy.js)." }
+{ "ok": false, "verifiable": false, "version": "1.5.2", "error": "v1.5.2 is from before releases were signed, …" }
 
 // POST /api/update/rollback {"backup":"pre-update-1.3.6-2026-…"}
 { "ok": true, "restoredFrom": "pre-update-1.3.6-2026-…", "newVersion": "1.3.6",

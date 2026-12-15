@@ -252,6 +252,10 @@ function desiredRules(config, opts) {
   if (config.sshMode && config.sshMode !== 'off') publicPort(config.sshListenPort);
   if (config.webRedirectEnabled) publicPort(80);
   if (config.httpsRedirectEnabled) publicPort(config.httpsRedirectPort || 443);
+  if (config.ftelnet && config.ftelnet.enabled) publicPort(config.ftelnet.listenPort);
+  // listeners.json - minus any whose bind failed (see ufwDesiredOpts()).
+  const failedListeners = new Set((opts && opts.failedListenerIds) || []);
+  for (const l of config.listeners || []) if (l.enabled && !failedListeners.has(l.id)) publicPort(l.port);
 
   // Admin-facing surfaces - scoped to trusted networks, not the world.
   if (config.configEditor && config.configEditor.enabled) {
@@ -511,9 +515,93 @@ function getRecentLog(opts) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Firewall check (ufw-check.js) helpers. `ufw status verbose` on 0.36.2:
+//
+//   Status: active
+//   Logging: on (low)
+//   Default: deny (incoming), allow (outgoing), deny (routed)
+//   New profiles: skip
+//
+// "Logging: off" when off; a policy can also be "reject" or "allow", and
+// "disabled" for routed on a host that does not forward.
+// ---------------------------------------------------------------------------
+function parseStatusVerbose(text) {
+  const t = String(text || '');
+  const active = /^Status:\s*active/m.test(t);
+  const lm = /^Logging:\s*(\w+)(?:\s*\((\w+)\))?/m.exec(t);
+  const logging = lm ? (lm[1].toLowerCase() === 'on' ? (lm[2] || 'on').toLowerCase() : 'off') : null;
+  const defaults = {};
+  const dm = /^Default:\s*(.+)$/m.exec(t);
+  if (dm) {
+    for (const part of dm[1].split(',')) {
+      const m = /(\w+)\s*\((\w+)\)/.exec(part);
+      if (m) defaults[m[2].toLowerCase()] = m[1].toLowerCase();
+    }
+  }
+  return { active, logging, defaults };
+}
+
+async function getStatusVerbose() {
+  const { stdout } = await execFileAsync('ufw', ['status', 'verbose'], { timeout: 8000 });
+  return parseStatusVerbose(stdout);
+}
+
+// Numbers shift after every delete, so ufw-check.js re-reads and re-matches
+// the rule before each call; --force skips ufw's y/n prompt.
+async function deleteRuleNumber(n) {
+  if (!Number.isInteger(n) || n < 1) throw new Error(`bad rule number ${n}`);
+  await execFileAsync('ufw', ['--force', 'delete', String(n)], { timeout: 15000 });
+}
+
+async function setDefaultIncoming(policy) {
+  if (!['deny', 'reject'].includes(policy)) throw new Error(`refusing default incoming policy ${policy}`);
+  await execFileAsync('ufw', ['default', policy, 'incoming'], { timeout: 15000 });
+}
+
+// One kernel setting from /proc/sys ("net.ipv4.tcp_syncookies"), or null
+// when it cannot be read (not Linux, or the key does not exist).
+function readSysctl(key) {
+  if (!/^[a-z0-9_.]+$/.test(key)) return null;
+  try {
+    return fs.readFileSync(`/proc/sys/${key.replace(/\./g, '/')}`, 'utf8').trim();
+  } catch (_) {
+    return null;
+  }
+}
+
+// Re-read /etc/ufw/*.rules (the rate limit block in before.rules lives there).
+async function reload() {
+  await execFileAsync('ufw', ['reload'], { timeout: 30000 });
+}
+
+// Packet counters of one iptables chain: [{ target, pkts }], or null.
+async function chainCounters(chain, ipv6) {
+  try {
+    const { stdout } = await execFileAsync(ipv6 ? 'ip6tables' : 'iptables', ['-w', '5', '-n', '-v', '-x', '-L', chain], { timeout: 8000 });
+    return stdout.split('\n').slice(2).map((l) => l.trim().split(/\s+/)).filter((c) => c.length > 2 && /^\d+$/.test(c[0]))
+      .map((c) => ({ pkts: parseInt(c[0], 10), target: c[2] }));
+  } catch (_) {
+    return null;
+  }
+}
+
+async function setLogging(level) {
+  if (!['low', 'medium'].includes(level)) throw new Error(`refusing logging level ${level}`);
+  await execFileAsync('ufw', ['logging', level], { timeout: 15000 });
+}
+
 module.exports = {
   TAG,
   TAG_AUTO,
+  parseStatusVerbose,
+  getStatusVerbose,
+  deleteRuleNumber,
+  setDefaultIncoming,
+  setLogging,
+  readSysctl,
+  reload,
+  chainCounters,
   hasUfw,
   hasIpv6Support,
   parseUfwStatusNumbered,

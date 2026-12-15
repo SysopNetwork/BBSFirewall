@@ -3,6 +3,180 @@
 All notable changes to BBSFirewall are documented here. This is the first tracked
 entry — see the git history for changes before v1.3.5.
 
+## v2.0.0 — 2026-12-15
+
+### ✨ Added
+
+- **fTelnet web terminal support.** With `FTELNET_ENABLED=true`, BBSFirewall
+  can stand in for fTelnetProxy, so the fTelnet browser client can reach your
+  BBS. Web callers get the same checks as telnet callers: whitelist, blocklist,
+  rate limit, connection caps, country blocking and auto-block triggers. It is
+  never an open relay. The host in the fTelnet path is ignored: connections go
+  to `BACKEND_HOST` (its telnet or RLogin port) or to a telnet or RLogin
+  additional listener's backend, picked by the port in the path. The default
+  port is 723 (`FTELNET_LISTEN_PORT`), not fTelnetProxy's 1123, which some
+  third-party UTM firewalls flag. `ws://` and `wss://` share one port,
+  and the BBS gets the caller's real IP through PROXY Protocol. Settings are in
+  the new "fTelnet Web Terminal" section of the config editor. With UFW
+  management on, the port is opened automatically. `GET /status` reports it
+  as `listeners.ftelnet`.
+- **Installer for Ubuntu and Debian.** `install.sh` installs Node.js if needed,
+  downloads the latest release and verifies it before unpacking anything (the
+  signature, the checksums and every file), installs the pinned dependencies, asks
+  the setup questions, creates the first admin account and a self-signed editor
+  certificate, and starts BBSFirewall under pm2 with start-on-boot. It never
+  changes ufw and never installs over an existing install. The install command
+  downloads `install.sh` from the latest release, where the release signature
+  covers it. The [install command builder](https://sysopnetwork.github.io/BBSFirewall/)
+  (`installer/index.html`) builds the command from a form, so an install can run
+  without questions (`--yes`).
+- **Log rotation for pm2's log files.** pm2 keeps everything BBSFirewall prints
+  in `/root/.pm2/logs` and never trims it, so on a busy board those files grow
+  until the disk fills. `setup-logrotate.sh` installs a rule for the system's
+  logrotate (`/etc/logrotate.d/bbsfirewall`): rotated weekly or past 50 MB,
+  four compressed copies kept, no restart. The installer runs it; on an
+  existing install run `sudo bash setup-logrotate.sh` once.
+- **Kernel connection-rate limit (optional).** `UFW_RATE_LIMIT_ENABLED` drops new
+  connections from an address that opens them too fast, in the kernel, on the BBS
+  ports. It stops scanners and connection floods before they reach BBSFirewall.
+  The rate, burst, ports and IPv6 prefix are adjustable; the Whitelist and Trusted
+  Hosts are exempt, and the admin SSH and editor ports are never limited.
+  BBSFirewall writes a marked block into ufw's own `before.rules` files (backed up,
+  put back if ufw cannot reload), so it survives reboots. The UFW page shows how
+  many attempts it has dropped.
+- **Firewall check: kernel settings.** It reports SYN cookies, reverse-path
+  filtering, broadcast pings and IP forwarding, with the commands to change them.
+  `FIREWALL_CHECK_KERNEL=false` leaves this out.
+- **Signed releases.** From v2.0.0, each release's `SHA256SUMS` is signed with a
+  Sysop Network Ed25519 release key, and it covers the tarball, a list of every
+  file in it, and the installer. Before it changes anything, the self-updater checks the signature, the
+  tarball and every file. A release that fails is refused and nothing is touched.
+  The public keys (a primary and an offline backup) are built in, so a compromised
+  GitHub account alone cannot ship an update a box will accept. Releases are built
+  by a GitHub workflow (actions pinned to commit SHAs) with a build provenance
+  attestation. Releases from before v2.0.0 install only when requested by tag with
+  `allowUnverified`, and are reported as not verified.
+- **Verify installed files.** A button on the Updates card, `node update.js
+  --verify` and `GET /api/update/verify` compare every installed file with the
+  signed list for the running version and name anything missing or altered.
+- **Updates remove files a release no longer ships.** Between signed releases,
+  the self-updater compares the two signed file lists and deletes files the new
+  release dropped, but only ones still exactly as shipped (a file you edited
+  stays). Your settings, lists, certificates and logs are never part of a
+  release, so they are never touched. If an update fails and rolls back, files
+  only the new release had are removed again. Removed files are named in the
+  result and kept in the update's backup.
+- **Firewall check.** A read-only report on the host's ufw setup at the top of
+  **Host firewall › UFW rules** (Global Admin only). Problems also show on the
+  Dashboard. It checks:
+  - ufw is on, and incoming traffic is denied by default
+  - logging is on, and IPv6 is filtered
+  - BBSFirewall's own rules are in place
+  - rules made outside BBSFirewall that sit on its ports or open other ports to
+    everyone (a hand-made `allow from Anywhere` on the admin SSH or editor port
+    is flagged as a risk)
+
+  Three fixes, each after typing `FIX`: set default deny, turn logging on, and
+  remove selected rules. Every fix is refused if it would leave sshd's port, the
+  admin SSH port or the editor port without an allow rule, or cut off your own
+  access to the editor. BBSFirewall still never turns ufw on or off.
+- **Additional listeners.** Open more incoming ports, each forwarding to its
+  own backend host and port: a second BBS, a door server, an RLogin port or
+  another SSH port. Types are Telnet, RLogin, SSH passthrough and SSH
+  terminate. They are set on the new **Services › Additional listeners** page
+  and stored in `listeners.json`. Saving applies them straight away, with no
+  restart, and callers already connected stay connected. Every caller gets
+  the same checks as on the main ports. Rate limits, per-IP caps and trigger
+  blocks count per caller IP across all ports, so spreading over ports does
+  not get round them. Each listener can also have its own connection cap and
+  PROXY Protocol setting.
+  - **Checks on Save:** a port is refused if it clashes with any other port
+    the firewall opens, and a backend is refused if it points back at the
+    firewall itself.
+  - **Other features:** UFW management opens the ports. fTelnet can reach
+    telnet and RLogin listeners by their port. The Dashboard shows each
+    listener. `GET /status` reports them in `extraListeners`.
+- **Certificate for the fTelnet proxy.** Set `FTELNET_CERT_DOMAIN` and click
+  **Issue cert for fTelnet** on the Certificates page (or run
+  `bash setup-certs.sh <host> --ftelnet`). The proxy uses its own certificate
+  when it has one, otherwise the web redirect's, and picks up a new or renewed
+  certificate within a minute without a restart.
+- **Dashboard.** The editor now opens on a Dashboard. It shows which services
+  are actually listening, callers and blocks, server load, and the
+  connections blocked today. A "Needs attention" list flags:
+  - a service that is on but not listening
+  - your account without MFA
+  - sign-ins not reaching the log files
+  - the editor open to every address
+  - certificates that are missing or expiring
+  - country blocking without a database
+  - SSH without a host key
+  - an available update
+
+  `GET /api/stats` gained a `services` list for it.
+
+### 🎨 Changed
+
+- **IPv6 callers are limited per /64.** The rate limit, its temporary block and
+  `MAX_CONNECTIONS_PER_IP` now count an IPv6 caller by its /64 network, not by
+  its exact address. One IPv6 host is normally given a whole /64 and can use any
+  address in it, so it could rotate addresses to get round both limits. Callers
+  sharing one /64 share its limits, as callers behind one IPv4 address always
+  have. `RATE_LIMIT_IPV6_PREFIX` sets the size (32-128; 128 = the old
+  per-address counting). Trigger auto-blocks still block the exact address.
+- **Regex triggers cost far less CPU.** Each new piece of a caller's input is
+  now checked together with the 1KB before it, instead of rescanning everything
+  received so far. One caller sending 64KB a byte at a time used to take about
+  1.2 seconds of the firewall's CPU (every connection waits meanwhile); now it
+  takes about 0.1 seconds. A regex match must now fit within about 1KB of input.
+  `^` still means the start of the connection.
+- **New config editor layout.** The five tabs are replaced by a menu on the
+  left, grouped by job: Firewall policy, Services, Host firewall, Monitor and
+  System. Each page brings together the settings, lists and tools for one
+  thing. For example, the SSH page has the SSH settings and the host key
+  generator, and Country blocking has the GeoIP download. Menu groups fold away
+  and stay folded. Sizes follow browser zoom and display scaling. On a phone
+  the menu slides in from a Menu button. Pages can be linked directly (for
+  example `#logs`). Light and dark themes and the logos are unchanged.
+- **Address lists are tables.** Whitelist, Blocklist and the Trusted Hosts
+  lists show one row per address with its note. You can filter them, add an
+  address with a note, or remove one with a click. **Edit as text** switches to
+  the old text box for bulk changes, and the editor remembers which you chose.
+- **One unsaved-changes bar.** The bar at the bottom names every setting and
+  list you have changed but not saved, on every page. Pages with changes get a
+  dot in the menu, **Discard** puts everything back, and the browser warns
+  before you leave with unsaved changes.
+
+### 🔒 Security
+
+- **Reading the logs is on record.** Opening, downloading or searching a log file,
+  from the editor or the Management API, is now written to the `config-editor`
+  file log at the default level with the account (or API caller) and IP, like a
+  login. A search is recorded with its text and every filter. Scrolling a file
+  you already opened, following it live and the Dashboard's own "recent blocks"
+  panel add no further lines. Before, only downloads were logged, and below the
+  default level.
+- **Optional HSTS for the editor.** `CONFIG_EDITOR_HSTS=true` sends
+  `Strict-Transport-Security` (180 days, that hostname only, no preload), so
+  browsers always use `https://` for it. Off by default: once a browser has seen
+  it, it won't let you click past a certificate warning on that name, so use it
+  only with a real certificate. Not sent when the editor is reached by IP.
+- **Backends can no longer be cloud metadata addresses.** With
+  `BACKEND_BLOCK_METADATA` (on by default), every backend connection is refused if
+  its resolved address is link-local or a cloud metadata endpoint
+  (`169.254.169.254` and others), which hand out the server's own credentials. This
+  covers telnet, SSH, fTelnet and additional listeners. Before this, an admin
+  allowed to set a backend host, a Firewall Admin included, could point a port at
+  it. `BACKEND_BLOCKED_ADDRESSES` adds more ranges. Both are Global Admin only.
+- **follow-redirects updated to 1.16.3.** The version in use (1.16.0) had three
+  high-severity advisories about credential headers surviving a cross-site
+  redirect. Only the updater uses it, and it sends no credentials, so the
+  practical risk was small.
+- **Pinned dependency installs.** Updates install with `npm ci` (exactly the
+  versions in `package-lock.json`) instead of `npm install`, and the install
+  instructions do the same. CI runs `npm audit` on every change, and Dependabot
+  watches the npm packages and the pinned GitHub Actions.
+
 ## v1.5.2 — 2026-11-25
 
 ### 🐛 Fixed

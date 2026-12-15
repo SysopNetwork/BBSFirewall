@@ -8,7 +8,7 @@
 # BBSFirewall also runs "refresh" when it starts, so hooks installed by an older
 # version are brought up to date.
 #
-#   bash cert-hooks.sh install redirect|editor
+#   bash cert-hooks.sh install redirect|editor|ftelnet
 #   bash cert-hooks.sh refresh      (only rewrites hooks that already exist)
 #
 set -euo pipefail
@@ -23,21 +23,42 @@ hook_file() {
   case "$1" in
     redirect) echo "$HOOK_DIR/bbsfirewall-reload.sh" ;;
     editor)   echo "$HOOK_DIR/bbsfirewall-config-editor-reload.sh" ;;
+    ftelnet)  echo "$HOOK_DIR/bbsfirewall-ftelnet-reload.sh" ;;
   esac
 }
 
-# write_hook <redirect|editor> <live certificate dir>
+# write_hook <redirect|editor|ftelnet> <live certificate dir>
 # certbot runs every deploy hook once per renewed certificate, so each hook
 # ignores renewals of any other one. With RENEWED_LINEAGE unset (hook run by
 # hand) it always acts. BBSFW_SKIP_RESTART is set by the Tools tab, which loads
 # the certificate itself: a restart there would cut off its own cert run.
+# The fTelnet proxy re-reads its certificate files by itself within a minute,
+# so its hook never restarts anything.
 write_hook() {
   local dest="$BBSFW_DIR/certs" file tmp
   if [[ "$1" == "editor" ]]; then dest="$BBSFW_DIR/certs/config-editor"; fi
+  if [[ "$1" == "ftelnet" ]]; then dest="$BBSFW_DIR/certs/ftelnet"; fi
   file="$(hook_file "$1")"
   mkdir -p "$HOOK_DIR"
   tmp="$(mktemp "$LE_DIR/renewal-hooks/.bbsfw-hook.XXXXXX")"
-  cat > "$tmp" << HOOKEOF
+  if [[ "$1" == "ftelnet" ]]; then
+    cat > "$tmp" << HOOKEOF
+#!/bin/bash
+$MARKER cert-hooks.sh
+# Copies this renewed certificate into BBSFirewall. The fTelnet proxy re-reads
+# it within a minute by itself, so nothing is restarted.
+CERT_DIR="$2"
+DEST="$dest"
+if [ -n "\${RENEWED_LINEAGE:-}" ] && [ "\$(basename "\$RENEWED_LINEAGE")" != "\$(basename "\$CERT_DIR")" ]; then
+  exit 0
+fi
+mkdir -p "\$DEST" || exit 1
+cp "\$CERT_DIR/fullchain.pem" "\$DEST/fullchain.pem" || exit 1
+cp "\$CERT_DIR/privkey.pem"   "\$DEST/privkey.pem" || exit 1
+chmod 640 "\$DEST/privkey.pem"
+HOOKEOF
+  else
+    cat > "$tmp" << HOOKEOF
 #!/bin/bash
 $MARKER cert-hooks.sh
 # Copies this renewed certificate into BBSFirewall and restarts it.
@@ -54,6 +75,7 @@ if command -v pm2 >/dev/null 2>&1; then
   pm2 restart $PM2_APP_NAME --silent
 fi
 HOOKEOF
+  fi
   if cmp -s "$tmp" "$file"; then rm -f "$tmp"; return 0; fi
   # Swap the file in whole: the old one may be running right now.
   chmod 755 "$tmp"
@@ -76,8 +98,9 @@ refresh_hook() {
 }
 
 case "${1:-} ${2:-}" in
-  "install redirect") refresh_hook editor;   write_hook redirect "$LE_DIR/live/bbsfirewall-web-redirect" ;;
-  "install editor")   refresh_hook redirect; write_hook editor   "$LE_DIR/live/bbsfirewall-config-editor" ;;
-  "refresh ")         refresh_hook redirect; refresh_hook editor ;;
-  *) echo "Usage: bash cert-hooks.sh install redirect|editor, or: bash cert-hooks.sh refresh" >&2; exit 1 ;;
+  "install redirect") refresh_hook editor;   refresh_hook ftelnet; write_hook redirect "$LE_DIR/live/bbsfirewall-web-redirect" ;;
+  "install editor")   refresh_hook redirect; refresh_hook ftelnet; write_hook editor   "$LE_DIR/live/bbsfirewall-config-editor" ;;
+  "install ftelnet")  refresh_hook redirect; refresh_hook editor;  write_hook ftelnet  "$LE_DIR/live/bbsfirewall-ftelnet" ;;
+  "refresh ")         refresh_hook redirect; refresh_hook editor;  refresh_hook ftelnet ;;
+  *) echo "Usage: bash cert-hooks.sh install redirect|editor|ftelnet, or: bash cert-hooks.sh refresh" >&2; exit 1 ;;
 esac

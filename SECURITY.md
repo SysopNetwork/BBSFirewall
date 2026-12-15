@@ -58,7 +58,7 @@ If you only do ten things:
 7. Only enable **PROXY Protocol** when your backend understands it, and only accept
    it from the firewall.
 8. Keep the **Whitelist** tiny. Whitelisted addresses skip every check.
-9. Turn on **ufw**, and let BBSFirewall manage its rules from the Tools tab.
+9. Turn on **ufw**, and let BBSFirewall manage its rules from the Host firewall › UFW rules page.
 10. **Keep BBSFirewall and the OS updated**, and read the release notes.
 
 ---
@@ -104,11 +104,18 @@ ssh -L 8443:127.0.0.1:8443 you@your-firewall   # then browse to https://localhos
 
 ### Certificate
 
-Use a real Let's Encrypt certificate if the box has a hostname (Tools tab, or
+Use a real Let's Encrypt certificate if the box has a hostname (System › Certificates, or
 `bash setup-config-cert.sh admin.example.com --email you@example.com`). A self-signed
 certificate (`--self-signed`) still encrypts the connection, but your browser can't
 tell you're talking to the right server. Check the fingerprint the first time you
 accept it.
+
+With a real certificate you can also turn on `CONFIG_EDITOR_HSTS` *(2.0.0)*, so
+browsers always use `https://` for the editor's hostname and can't be talked into plain
+HTTP. The catch: a browser that has seen it won't let you click past a certificate
+warning on that name for 180 days. If the certificate expires, renew it over SSH
+(`bash setup-config-cert.sh --renew`) before you can get back in from that browser.
+Leave it off with a self-signed certificate.
 
 ### What already protects a logged-in session
 
@@ -253,11 +260,57 @@ port and a different program (`sshd`).
   apply **the moment a caller connects** — a caller that connects and stays silent is
   checked and dropped too — and every caller must finish logging in within
   2 minutes.
-- `terminate` needs a **host key** (Tools tab, or `ssh-keygen`). Keep it: replacing it
+- `terminate` needs a **host key** (Services › SSH page, or `ssh-keygen`). Keep it: replacing it
   makes every caller's SSH client warn that the server's identity changed, which
   trains people to click through real warnings.
 - Use `passthrough` when your backend has its own SSH server, so public-key logins and
   SFTP keep working end to end.
+
+### The fTelnet web terminal
+
+`FTELNET_ENABLED=true` opens a WebSocket port for the fTelnet browser client. Callers
+on it get the same checks as telnet callers. It can only reach `BACKEND_HOST`'s telnet
+port, its RLogin port if you set `FTELNET_RLOGIN_PORT`, or the backend of a telnet or
+RLogin additional listener, so it cannot be used to relay to other hosts. Things to know:
+
+- **Set `FTELNET_ALLOWED_ORIGINS`** to your own web site(s). Otherwise any web page can
+  embed a terminal that uses your proxy. Browsers can't fake the Origin header, but
+  other programs can, so treat this as stopping other sites from borrowing your proxy,
+  not as access control.
+- **The traffic is only encrypted between the browser and the firewall** (`wss://`).
+  The hop from the firewall to the BBS is plain telnet, just like the telnet proxy and
+  SSH `terminate` mode. Keep that hop on the same host or a private network.
+- RLogin logs the caller in under the username the web page supplies. Only set
+  `FTELNET_RLOGIN_PORT` if your BBS's RLogin service is set up for that.
+
+### Backends can never be cloud metadata
+
+Anyone who can set a backend host, a Firewall Admin included, could otherwise point a
+port at `169.254.169.254`. On a cloud server that address hands out the machine's own
+credentials. With `BACKEND_BLOCK_METADATA` on (the default), every backend connection
+is refused if the address it resolves to is link-local or a known metadata endpoint.
+That covers telnet, SSH, fTelnet and additional listeners. The check runs at connect
+time on the real address, so a hostname that resolves there is refused too.
+Refusals are logged as BLOCKED. Add your own ranges (an internal network the BBS must
+never reach) with `BACKEND_BLOCKED_ADDRESSES`. Both settings are Global Admin only.
+
+### Additional listeners
+
+Each additional listener (**Services › Additional listeners**, stored in
+`listeners.json`) is one more public port. Its callers get the same checks as the
+main ports, and the rate limit, per-IP cap and trigger blocks count per caller IP
+across every port. Points to keep in mind:
+
+- **A Firewall Admin can add them**, the same way they can change `BACKEND_HOST`.
+  A listener can send callers to any host the firewall can reach, including a
+  private network. Give Firewall Admin only to people you would trust with that.
+- **RLogin and passthrough types are plain pipes.** RLogin logs the caller in
+  under whatever username they send, so only point one at an RLogin service set
+  up for that. SSH passthrough forwards encrypted bytes it cannot inspect, so the
+  trigger scan does not apply there.
+- **The backend hop is not encrypted** for telnet, RLogin and SSH terminate, the
+  same as for the main ports. Keep backends on the same host or a private network.
+- With UFW management on, every enabled listener port is opened to Anywhere.
 
 ---
 
@@ -298,10 +351,13 @@ These settings protect your board from scanners, floods and bots.
   `RATE_LIMIT_BLOCK_DURATION_MS`.
 - **`MAX_CONNECTIONS_PER_IP`** — the default `0` means unlimited. A small number
   (say 3–10) stops one address from taking every line.
+- Both of these count an IPv6 caller by its **/64 network** *(2.0.0)*, not its exact
+  address: one host usually holds a whole /64 and could otherwise rotate addresses to
+  get round them. `RATE_LIMIT_IPV6_PREFIX` changes the size (128 = per address).
 - **`CONNECTION_TIMEOUT`** — drops idle sessions. `0` turns it off, which lets idle or
   abandoned connections hold a slot indefinitely; only do that if your callers really
   need it.
-- **Country blocking** — needs the free MaxMind database (Tools tab).
+- **Country blocking** — needs the free MaxMind database (Firewall policy › Country blocking).
   `BLOCK_UNKNOWN_COUNTRIES=true` is stricter but also blocks some legitimate callers.
 - **Auto-block triggers** (`TRIGGER_BLOCK_ENABLED`) — if a caller's first bytes match a
   pattern in `triggers.txt` (known exploit strings, HTTP requests on the telnet port,
@@ -330,7 +386,7 @@ in the kernel that keeps working even while BBSFirewall restarts.
    ```
 
 2. Set `UFW_ENABLED=true` and `HOST_ADMIN_SSH_PORT` (your admin SSH port, not the
-   BBS's), then use **Tools → Host firewall (UFW) → Preview / Apply**. BBSFirewall
+   BBS's), then use **Host firewall › UFW rules → Preview / Apply**. BBSFirewall
    opens the BBS ports to everyone and limits the editor and your admin SSH port to
    Trusted Hosts. Apply refuses to remove access to your admin SSH port.
    `UFW_AUTO_APPLY=true` makes the same changes automatically at startup and after
@@ -340,6 +396,19 @@ in the kernel that keeps working even while BBSFirewall restarts.
    auto-blocks into ufw, so blocked addresses are dropped by the kernel. It never
    pushes anything that overlaps Trusted Hosts, the Whitelist or localhost, and it
    refuses to run with an empty Trusted Hosts list.
+
+4. Optionally turn on the **kernel connection-rate limit** (`UFW_RATE_LIMIT_ENABLED`).
+   It drops connection floods and fast scans on the BBS ports in the kernel. The
+   Whitelist and Trusted Hosts are exempt, and the admin ports are never limited.
+   A household or club sharing one address counts as one caller, so raise
+   `UFW_RATE_LIMIT_PER_MINUTE` if yours reconnect a lot.
+5. Run the **Firewall check** on the same page. It flags a default that allows
+   incoming traffic, logging off, IPv6 left unfiltered, and rules made outside
+   BBSFirewall that open its ports (or others) to everyone. That includes a
+   leftover `ufw allow 22` or an `allow 8443` that would bypass Trusted Hosts. Its
+   fixes refuse anything that would cut off SSH or your own access to the editor.
+   It also reports kernel network settings (SYN cookies, reverse-path filtering,
+   broadcast pings, IP forwarding) and gives the commands to change them.
 
 Before changing firewall rules on a remote box, make sure you know how to reach your
 hosting provider's **web console**. It is the way back in if a rule ever locks you
@@ -375,19 +444,39 @@ BBSFirewall is only as safe as the machine it runs on.
 
 ## 10. Updates
 
-- **Update from the Tools tab** (Global Admin only) or on the server with
+- **Update from System › Updates & maintenance** (Global Admin only) or on the server with
   `node update.js`. Each update backs up the current version first and restores it
   automatically if anything fails. Your `.env` and list files are never touched.
 - Updates come from **tagged releases** of the official repository,
   [SysopNetwork/BBSFirewall](https://github.com/SysopNetwork/BBSFirewall). Be wary of
   copies from anywhere else.
+- **Releases are signed (v2.0.0 on).** Each release's `SHA256SUMS` is signed offline
+  with a Sysop Network Ed25519 release key, and the updater refuses a release whose
+  signature, tarball checksum or file list does not check out. It refuses it before it
+  backs anything up or changes a file. The public keys are built into the code
+  (`release-keys.js`). There are two: a primary used to sign and an offline backup, so
+  one being lost or replaced never strands an install. A stolen GitHub account alone
+  cannot ship an update your box will accept. Each release also has a GitHub build
+  provenance attestation: `gh attestation verify BBSFirewall-<tag>.tar.gz -R SysopNetwork/BBSFirewall`.
+  To check a download by hand, see "Verifying a download" in the README.
+- **Check what is installed** with **Verify installed files** on the Updates card, or
+  `node update.js --verify`. It compares every file with the signed list for the version
+  you run and names anything missing or altered. Your `.env` and list files are not part
+  of a release, so they are not compared.
+- **Dependencies are pinned.** `package-lock.json` fixes every dependency version, and
+  updates install with `npm ci`, so every box runs the set the release was tested with.
+  Advisories are checked on every change (`npm audit`) and Dependabot proposes updates.
+- Releases from **before v2.0.0** are not signed. They can only be installed by naming
+  the tag over the Management API with `allowUnverified: true`, and the result says it
+  was not verified.
 - **Read the release notes** ([CHANGELOG.md](CHANGELOG.md)) before updating. Security
   fixes are listed under **🔒 Security**.
 - **Roll back** from Tools → Updates → Backups, or `node update.js --rollback`, if a
   release misbehaves. Rolling back to a version older than a security fix brings the
   problem back, so go forward again once the issue is fixed.
-- If you installed with `git clone`, `git pull && npm install` also works; check
-  `git log` to see what changed.
+- If you installed with `git clone`, `git pull && npm ci --omit=dev` also works; check
+  `git log` to see what changed. A git checkout is not signature-checked; the signed
+  release tarball is.
 
 ---
 
@@ -397,7 +486,9 @@ BBSFirewall is only as safe as the machine it runs on.
   `LOG_RETENTION_DAYS` (30). At the default level (`connections`) the
   `config-editor` log records every admin login (and failed attempt), saved
   settings, restarts, updates, and password, MFA and account changes, with the
-  account name and IP. Don't lower `CONFIG_EDITOR_LOG_LEVEL` below `connections`,
+  account name and IP. Reading the logs is recorded too *(2.0.0)*: opening,
+  downloading or searching a log file, from the editor or the Management API.
+  Don't lower `CONFIG_EDITOR_LOG_LEVEL` below `connections`,
   or you lose that record.
 - **Only a Global Admin can delete log files** *(1.5.0)*, so a Firewall Admin can't
   remove the record of their own actions.

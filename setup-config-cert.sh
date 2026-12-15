@@ -21,7 +21,7 @@
 #   is reached by bare IP or an internal hostname that Let's Encrypt cannot
 #   validate. Browsers show a one-time trust warning.
 #
-#     bash setup-config-cert.sh 95.182.86.146 --self-signed
+#     bash setup-config-cert.sh 203.0.113.10 --self-signed
 #     bash setup-config-cert.sh fw.example.internal --self-signed
 #
 # Requirements (Let's Encrypt mode):

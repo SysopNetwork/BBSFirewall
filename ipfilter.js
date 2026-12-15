@@ -116,6 +116,14 @@ function validateTriggerText(text) {
   return { count, invalid, slow };
 }
 
+// How far back a regex trigger can look (see createTriggerScanner).
+const REGEX_CONTEXT = 1024;
+// The trigger's regex with the g flag, so exec() honours lastIndex. Cached.
+function scanRegex(t) {
+  if (!t.reScan) t.reScan = t.re.global ? t.re : new RegExp(t.re.source, t.re.flags + 'g');
+  return t.reScan;
+}
+
 class IPFilter {
   constructor(config) {
     this.config = config;
@@ -336,12 +344,18 @@ class IPFilter {
   // (longest trigger - 1) chars before them - enough to catch a match split
   // across chunks, and earlier text already failed. (Searching the whole
   // growing string instead is still quadratic: V8 re-flattens a string built
-  // with += on every search.) A regex can match across any span, so the full
-  // text is kept - only when regex triggers exist - and they test all of it.
+  // with += on every search.)
+  // Regex triggers search the new bytes plus the REGEX_CONTEXT chars before
+  // them (testing everything seen so far cost ~1.2s of CPU for one caller
+  // trickling 64KB a byte at a time). So a regex match must fit in those
+  // REGEX_CONTEXT chars plus the new piece. The window keeps one more char
+  // and the search starts after it: then ^ (without the m flag) can only match
+  // at the real start of the connection, tested by the first window, while ^
+  // with m, \b and a one-char lookbehind still see the true preceding char.
   createTriggerScanner(cap) {
     let seen = 0;
     let tail = '';       // last (longest plain trigger - 1) lowercased chars
-    let text = null;     // full text, built only for regex triggers
+    let rtail = '';      // last REGEX_CONTEXT + 1 chars, kept only for regex triggers
     const scanner = {
       full: false,
       feed: (data) => {
@@ -359,14 +373,24 @@ class IPFilter {
         // latin1 lowercases char-for-char, so lowercasing per piece is exact
         const window = tail + piece.toLowerCase();
         tail = maxLit > 1 ? window.slice(-(maxLit - 1)) : '';
-        if (hasRegex) text = (text || '') + piece;
+        let rwin = '';
+        let atStart = false; // rwin begins at the first byte of the connection
+        if (hasRegex) {
+          atStart = rtail.length === seen - piece.length;
+          rwin = rtail + piece;
+          rtail = rwin.slice(-(REGEX_CONTEXT + 1));
+        }
 
         for (const t of this.triggers) {
           if (t.kind === 'substr') {
             if (window.includes(t.lit)) return t.raw;
+          } else if (t.re.sticky) {
+            // y = "at the start": only the first window holds the start.
+            if (atStart) { t.re.lastIndex = 0; if (t.re.test(rwin)) return t.raw; }
           } else {
-            t.re.lastIndex = 0;
-            if (t.re.test(text)) return t.raw;
+            const re = scanRegex(t);
+            re.lastIndex = atStart ? 0 : 1;
+            if (re.exec(rwin)) return t.raw;
           }
         }
         return null;
@@ -443,12 +467,32 @@ class IPFilter {
     return false;
   }
 
+  // The key the rate limit, its temporary blocks and the per-IP cap count
+  // under: an IPv4 address as is, an IPv6 address as its RATE_LIMIT_IPV6_PREFIX
+  // network ("2001:db8:1:2::/64"). One IPv6 host normally holds a whole /64 and
+  // can use any address in it, so counting each address alone let it dodge
+  // both limits by rotating. Unset or 128 = per address.
+  limitKey(ipAddress) {
+    // Only the dotted mapped form is stripped here; ::ffff:cb00:7105 is
+    // handled after parsing, below.
+    const clean = String(ipAddress || '').replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, '');
+    const prefix = this.config.rateLimitIpv6Prefix;
+    if (!clean.includes(':') || !(prefix >= 1 && prefix < 128)) return clean;
+    const entry = trustedhosts.parseEntry(clean);
+    if (!entry || entry.version !== 6 || entry.prefix !== 128) return clean;
+    // IPv4-mapped in any spelling (::ffff:cb00:7105) is that IPv4 caller.
+    if ((entry.value >> 32n) === 0xffffn) {
+      return canonicalSource({ version: 4, value: entry.value & 0xffffffffn, prefix: 32, bits: 32 });
+    }
+    return canonicalSource(Object.assign({}, entry, { prefix }));
+  }
+
   recordConnectionAttempt(ipAddress) {
     if (!this.config.rateLimitEnabled) return false;
     if (!ipAddress || typeof ipAddress !== 'string') return false;
 
     const now = Date.now();
-    const cleanIp = ipAddress.replace(/^::ffff:/i, '');
+    const cleanIp = this.limitKey(ipAddress);
 
     if (!this.connectionAttempts.has(cleanIp)) {
       this.connectionAttempts.set(cleanIp, []);
@@ -496,13 +540,15 @@ class IPFilter {
 
     const cleanIp = ipAddress.replace(/^::ffff:/i, '');
 
-    const blockInfo = this.blockedIPs.get(cleanIp);
-    if (blockInfo) {
+    // The address itself (trigger blocks) and its rate-limit key (a whole
+    // IPv6 network, see limitKey).
+    for (const key of new Set([cleanIp, this.limitKey(ipAddress)])) {
+      const blockInfo = this.blockedIPs.get(key);
+      if (!blockInfo) continue;
       if (Date.now() < blockInfo.blockedUntil) {
         return { blocked: true, reason: blockInfo.reason, temporary: true };
-      } else {
-        this.blockedIPs.delete(cleanIp);
       }
+      this.blockedIPs.delete(key);
     }
 
     if (this.isIPInBlocklist(ipAddress)) {
@@ -541,7 +587,7 @@ class IPFilter {
   // --- Per-IP concurrent connection tracking ---
 
   trackConnectionOpen(ipAddress) {
-    const cleanIp = (ipAddress || '').replace(/^::ffff:/i, '');
+    const cleanIp = this.limitKey(ipAddress);
     if (!cleanIp) return;
     const current = this.activeConnectionsByIP.get(cleanIp) || 0;
     this.activeConnectionsByIP.set(cleanIp, current + 1);
@@ -549,7 +595,7 @@ class IPFilter {
   }
 
   trackConnectionClose(ipAddress) {
-    const cleanIp = (ipAddress || '').replace(/^::ffff:/i, '');
+    const cleanIp = this.limitKey(ipAddress);
     if (!cleanIp) return;
     const current = this.activeConnectionsByIP.get(cleanIp) || 0;
     if (current <= 1) {
@@ -566,7 +612,7 @@ class IPFilter {
     if (!this.config.maxConnectionsPerIP || this.config.maxConnectionsPerIP === 0) {
       return false;
     }
-    const cleanIp = (ipAddress || '').replace(/^::ffff:/i, '');
+    const cleanIp = this.limitKey(ipAddress);
     const current = this.activeConnectionsByIP.get(cleanIp) || 0;
     return current >= this.config.maxConnectionsPerIP;
   }

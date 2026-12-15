@@ -11,7 +11,7 @@
 const metrics = {
   startedAt: Date.now(),
   // Active client connections, broken down by proxy service.
-  active: { telnet: 0, ssh: 0, 'ssh-passthrough': 0 },
+  active: { telnet: 0, ssh: 0, 'ssh-passthrough': 0, ftelnet: 0 },
   // Monotonic totals since process start.
   totals: { accepted: 0, rejected: 0, backendErrors: 0, triggerBlocks: 0 },
   // Lifetime bytes transferred, both directions, across every proxy.

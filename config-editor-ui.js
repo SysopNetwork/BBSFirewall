@@ -267,6 +267,136 @@ const BASE_CSS = `
   .logtable th { color: var(--text-dim); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
 `;
 
+// App shell: left menu + content pane (appPage only). Sizes are in rem so the
+// layout scales with browser zoom and OS display scaling instead of staying a
+// fixed pixel width; nothing in the menu is smaller than 0.8rem.
+const SHELL_CSS = `
+  :root { --nav-w: 16rem; --bg-nav: #0c131b; --accent-soft: #2f6df022; }
+  :root[data-theme="light"] { --bg-nav: #e9eef4; --accent-soft: #2f6df01a; }
+  html, body { height: 100%; }
+  .shell { display: grid; grid-template-columns: var(--nav-w) minmax(0, 1fr); min-height: 100%; }
+  .side { background: var(--bg-nav); border-right: 1px solid var(--border); position: sticky; top: 0;
+    height: 100vh; overflow-y: auto; padding: 0 0 2rem; }
+  /* The logo stays put while the menu scrolls underneath it. */
+  .side .brand { flex-wrap: wrap; gap: 0.4rem 0.6rem; padding: 1rem 1.1rem 0.9rem; margin: 0 0 0.5rem;
+    border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 2; background: var(--bg-nav); }
+  .side .brand .logo { height: 1.9rem; }
+  .nav-group { padding: 0.2rem 0.6rem; }
+  .nav-group-head { display: flex; width: 100%; align-items: center; gap: 0.4rem; background: none; border: 0;
+    border-radius: 6px; padding: 0.5rem 0.55rem 0.3rem; color: var(--text-muted); font-size: 0.8rem;
+    font-weight: 700; letter-spacing: .07em; text-transform: uppercase; cursor: pointer; text-align: left; }
+  .nav-group-head:hover { color: var(--text-heading); }
+  .nav-group-head .chev { display: inline-block; width: 0.8em; transition: transform .15s; }
+  .nav-group-head[aria-expanded="true"] .chev { transform: rotate(90deg); }
+  .nav-group-items[hidden] { display: none; }
+  .nav-link { display: block; padding: 0.42rem 0.7rem 0.42rem 1.55rem; border-radius: 6px; color: var(--text);
+    text-decoration: none; font-size: 0.95rem; }
+  .nav-link:hover { background: var(--bg-hover); }
+  .nav-link[aria-current="page"] { background: var(--accent-soft); color: var(--text-heading); font-weight: 600;
+    box-shadow: inset 3px 0 0 var(--accent); }
+  .nav-link:focus-visible, .nav-group-head:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+  .main { min-width: 0; display: flex; flex-direction: column; }
+  .top { display: flex; align-items: center; gap: 0.75rem; padding: 0.7rem 1.5rem; border-bottom: 1px solid var(--border);
+    background: var(--bg-card); position: sticky; top: 0; z-index: 30; }
+  .crumbs { font-size: 0.95rem; color: var(--text-muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .crumbs b { color: var(--text-heading); }
+  .nav-toggle { display: none; }
+  .content { width: 100%; max-width: 68rem; padding: 1.25rem 1.5rem 7rem; }
+  .page-head { margin: 0 0 1rem; }
+  .page-head h1 { font-size: 1.45rem; margin: 0 0 0.25rem; }
+  .page-head p { margin: 0; color: var(--text-dim); max-width: 70ch; }
+  .page details.sec, .page .card { background: var(--bg-card); }
+  .page details.sec > summary { cursor: default; }
+  .page details.sec > summary::before { content: none; }
+  .page details.sec > summary .icon { margin-right: 0.5rem; }
+  .bar { left: var(--nav-w); }
+  .bar .inner { max-width: 68rem; margin: 0; padding: 0 0.25rem; }
+  @media (max-width: 52rem) {
+    .shell { grid-template-columns: minmax(0, 1fr); }
+    .side { position: fixed; inset: 0 auto 0 0; width: min(18rem, 85vw); z-index: 45; transform: translateX(-100%);
+      transition: transform .2s; }
+    body.nav-open .side { transform: none; box-shadow: 0 0 0 100vmax var(--overlay); }
+    .nav-toggle { display: inline-flex; }
+    .bar { left: 0; }
+    .top, .content { padding-left: 1rem; padding-right: 1rem; }
+  }
+  @media (prefers-reduced-motion: reduce) { .side, .nav-group-head .chev { transition: none; } }
+
+  /* unsaved changes */
+  .nav-link.dirty::after { content: ""; display: inline-block; width: 0.5rem; height: 0.5rem; border-radius: 50%;
+    background: var(--warn-pill-text); margin-left: 0.5rem; vertical-align: 0.1rem; }
+  /* Only the changes text gives way when space runs out; the buttons keep
+     their size and never wrap (a long list of changes used to squeeze them
+     into two-line, double-height buttons). */
+  .bar .inner > button { flex: 0 0 auto; white-space: nowrap; }
+  .bar-changes { flex: 0 1 auto; font-size: 0.9rem; color: var(--text-muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Phones: the buttons share the first line, the changes text gets its own. */
+  @media (max-width: 36rem) {
+    .bar { padding: 0.6rem 1rem; }
+    .bar .inner { flex-wrap: wrap; row-gap: 0.4rem; }
+    .bar .inner .spacer { display: none; }
+    .bar .inner > button { flex: 1 1 auto; }
+    .bar-changes { order: 9; flex: 1 0 100%; }
+  }
+  .bar.dirty .bar-changes { color: var(--warn-pill-text); font-weight: 600; }
+  .bar.dirty { border-top-color: var(--warn-border); }
+
+  /* dashboard */
+  .dash { display: grid; gap: 1rem; }
+  .dash .card { margin: 0; }
+  .dash h3 { margin: 0 0 0.75rem; font-size: 1rem; }
+  .svc-pills { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  .svc { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.85rem; font-weight: 600;
+    padding: 0.25rem 0.75rem; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-sub); color: var(--text-muted); }
+  .svc::before { content: ""; width: 0.5rem; height: 0.5rem; border-radius: 50%; background: currentColor; }
+  .svc.up { color: var(--ok-pill-text); background: var(--ok-bg); border-color: var(--ok-border); }
+  .svc.down { color: var(--danger-pill-text); background: var(--danger-bg); border-color: var(--danger-border); }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 1rem; }
+  .kpi { background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; padding: 0.9rem 1rem; }
+  .kpi .k { font-size: 0.85rem; color: var(--text-muted); }
+  .kpi .v { font-size: 1.75rem; font-weight: 700; color: var(--text-heading); font-variant-numeric: tabular-nums; line-height: 1.2; }
+  .kpi .s { font-size: 0.85rem; color: var(--text-dim); }
+  .dash-two { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 1rem; }
+  @media (max-width: 60rem) { .dash-two { grid-template-columns: minmax(0, 1fr); } }
+  .attn { list-style: none; margin: 0; padding: 0; }
+  .attn li { display: grid; grid-template-columns: 0.25rem minmax(0, 1fr) auto; gap: 0.75rem; align-items: center;
+    padding: 0.6rem 0; border-top: 1px solid var(--border); }
+  .attn li:first-child { border-top: 0; padding-top: 0; }
+  .attn .stripe { align-self: stretch; border-radius: 2px; background: var(--ok-pill-text); }
+  .attn .stripe.warn { background: var(--warn-pill-text); }
+  .attn .stripe.bad { background: var(--danger-pill-text); }
+  .attn b { color: var(--text-heading); }
+  .attn p { margin: 0.1rem 0 0; font-size: 0.85rem; color: var(--text-dim); }
+  .meters { display: grid; gap: 0.6rem; }
+  .meters .mrow { display: grid; grid-template-columns: 6rem minmax(0, 1fr) 6.5rem; gap: 0.6rem; align-items: center; font-size: 0.9rem; }
+  .meters .mrow .meter { margin: 0; }
+  .meters .mrow span:last-child { text-align: right; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+  .blocks { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.8rem; }
+  .blocks div { padding: 0.3rem 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+  .blocks div:first-child { border-top: 0; }
+  .blocks .src { color: var(--text-muted); margin-right: 0.5rem; }
+
+  /* address lists as tables */
+  .ltools { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0 0 0.6rem; }
+  .ltools input[type=text] { width: auto; flex: 1 1 10rem; min-width: 0; }
+  .ltools .grow { flex: 2 1 14rem; }
+  .ltable-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; }
+  .ltable { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+  .ltable th, .ltable td { text-align: left; padding: 0.45rem 0.75rem; border-bottom: 1px solid var(--border); vertical-align: middle; }
+  .ltable tr:last-child td { border-bottom: 0; }
+  .ltable th { font-size: 0.78rem; text-transform: uppercase; letter-spacing: .05em; color: var(--text-muted); }
+  .ltable td.addr { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: nowrap; }
+  .ltable td.note { color: var(--text-dim); overflow-wrap: anywhere; }
+  .ltable td.act { text-align: right; width: 1%; white-space: nowrap; }
+  .lmeta { font-size: 0.85rem; color: var(--text-muted); margin: 0.4rem 0 0; }
+  .lst td { padding: 0.35rem 0.4rem; }
+  .lst input[type=text], .lst input[type=number], .lst select { width: 100%; min-width: 0; box-sizing: border-box; }
+  .lst .c-name { min-width: 9rem; } .lst .c-host { min-width: 9rem; }
+  .lst .c-type { min-width: 8.5rem; } .lst .c-port { width: 6.5rem; } .lst .c-max { width: 5.5rem; }
+  .lst .c-on, .lst .c-pp { width: 1%; text-align: center; }
+  .lst td.c-state { white-space: nowrap; }
+`;
+
 // Sets data-theme on <html> before the body paints, from a saved choice or
 // (first visit) the browser's prefers-color-scheme, so there is never a
 // flash of the wrong theme. Defined once and interpolated into every page
@@ -510,18 +640,26 @@ function appPage(opts = {}) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>BBSFirewall - Config Editor</title>
 <link rel="icon" href="/favicon.ico">
-<style>${THEME_CSS}${BASE_CSS}</style>
+<style>${THEME_CSS}${BASE_CSS}${SHELL_CSS}</style>
 <script nonce="${nonce}">${THEME_INIT_JS}</script>
 </head>
 <body>
-<div class="wrap">
+<div class="shell">
+<nav class="side" id="side" aria-label="Sections">
   <div class="brand">
-    <span class="brand-home" id="brand-home" role="button" tabindex="0" title="Back to Settings">
+    <span class="brand-home" id="brand-home" role="button" tabindex="0" title="Back to the first page">
       <img class="logo logo-dark" src="/assets/logo.svg" alt="BBSFirewall">
       <img class="logo logo-light" src="/assets/logo-light.svg" alt="BBSFirewall">
-      <span class="tag">config editor</span>
-      <span class="tag" id="hdr-ver"></span>
     </span>
+    <span class="tag">config editor</span>
+    <span class="tag" id="hdr-ver"></span>
+  </div>
+  <div id="nav"></div>
+</nav>
+<div class="main">
+  <header class="top">
+    <button class="small nav-toggle" id="nav-toggle" type="button" aria-controls="side" aria-expanded="false">Menu</button>
+    <div class="crumbs" id="crumbs"></div>
     <span class="spacer"></span>
     <button class="theme-toggle" id="theme-toggle" type="button" title="Toggle light/dark theme"></button>
     <div class="user-menu" id="user-menu">
@@ -533,24 +671,48 @@ function appPage(opts = {}) {
         <button type="button" id="menu-logout" role="menuitem">Log out</button>
       </div>
     </div>
-  </div>
+  </header>
 
+  <main class="content">
   <div id="notice"></div>
+  <div id="pages"></div>
 
-  <div class="tabs" id="tabs">
-    <button data-tab="settings" class="active">Settings</button>
-    <button data-tab="lists">Lists</button>
-    <button data-tab="tools">Tools</button>
-    <button data-tab="performance">System Stats</button>
-    <button data-tab="logs">Logs</button>
-  </div>
-
-  <div id="tab-settings">
-    <div class="row" style="margin-bottom:10px">
-      <span class="spacer"></span>
-      <button class="small" id="settings-expand-all" type="button">Expand all</button>
-      <button class="small" id="settings-collapse-all" type="button">Collapse all</button>
+  <!-- Building blocks. buildPages()/placeSettings() move each one into its
+       page in the menu; nothing is shown from here directly. -->
+  <div id="staging" hidden>
+  <div id="dash" class="dash">
+    <div class="card"><h3>Services</h3><div class="svc-pills" id="dash-services"><span class="muted">Loading…</span></div></div>
+    <div class="kpis" id="dash-kpis"></div>
+    <div class="dash-two">
+      <div class="card"><h3>Needs attention</h3><ul class="attn" id="dash-attn"></ul></div>
+      <div class="card"><h3>Server</h3><div class="meters" id="dash-meters"></div></div>
     </div>
+    <div class="card">
+      <div class="row" style="margin-bottom:0.75rem"><h3 style="margin:0">Blocked today</h3><span class="spacer"></span>
+        <a href="#logs" data-page="logs">All logs</a></div>
+      <div class="blocks" id="dash-blocks"><span class="muted">Loading…</span></div>
+    </div>
+  </div>
+  <div id="listeners-block" class="card">
+    <p class="muted" style="margin-top:0">Each row opens one more incoming port and forwards it to its own BBS or door
+      server. Every caller goes through the same checks as the main ports, counted per caller IP across all
+      ports. Saving applies these changes straight away, with no restart, and callers already connected stay
+      connected. If the same Save also changes settings, the listeners wait for the restart.</p>
+    <div class="ltable-wrap"><table class="ltable lst">
+      <thead><tr><th class="c-on">On</th><th>Name</th><th>Type</th><th>Port</th><th>Backend host</th><th>Backend port</th>
+        <th class="c-pp" title="Send a PROXY Protocol header so the backend sees the caller's real IP">PROXY</th>
+        <th title="Most callers at once on this port. 0 = only the global MAX_CONNECTIONS">Max</th><th>Status</th><th></th></tr></thead>
+      <tbody id="lst-body"></tbody>
+    </table></div>
+    <div class="row" style="margin-top:0.75rem">
+      <button class="small" type="button" id="lst-add">Add listener</button>
+      <span class="lmeta" id="lst-meta"></span>
+    </div>
+    <p class="help muted">Telnet and RLogin listeners can also be reached from the fTelnet web terminal: use the
+      listener's port (or its backend port) as the Port in the fTelnet embed. SSH terminate uses the main SSH host key.
+      With UFW management on, these ports are opened for everyone, like the main ports.</p>
+  </div>
+  <div id="tab-settings">
     <div id="settings-sections"></div>
   </div>
 
@@ -563,7 +725,7 @@ function appPage(opts = {}) {
       ['apihosts', 'API Trusted Hosts', false],
       ['statushosts', 'Status Endpoint Trusted Hosts', false],
     ].map(([n, label, addIp]) => `
-    <details class="sec">
+    <details class="sec" data-list="${n}">
       <summary>${label}<span class="sec-count" id="path-${n}"></span></summary>
       <div class="sec-body">
         ${addIp ? `<div class="row" style="margin-bottom:8px">
@@ -579,18 +741,18 @@ function appPage(opts = {}) {
   </div>
 
   <div id="tab-tools" class="hidden">
-    <div class="card">
+    <div class="card tool-card" id="tools-geoip-card">
       <h3 style="margin-top:0">${toolsIcon('globe')}GeoIP database (country blocking)</h3>
       <div class="kv" id="geoip-kv"></div>
       <div class="row" style="margin-top:10px">
         <button class="primary" id="btn-geoip-dl">Download database</button>
         <button id="btn-geoip-up">Update database</button>
       </div>
-      <div class="help muted">Needs <code>MAXMIND_LICENSE_KEY</code> set and saved in the Settings tab.</div>
+      <div class="help muted">Needs <code>MAXMIND_LICENSE_KEY</code> set and saved in the settings above.</div>
       <div class="console hidden" id="geoip-out"></div>
     </div>
 
-    <div class="card">
+    <div class="card tool-card" id="tools-sshkey-card">
       <h3 style="margin-top:0">${toolsIcon('key')}SSH host key (terminate mode)</h3>
       <div class="kv" id="sshkey-kv"></div>
       <div class="row" style="margin-top:10px">
@@ -607,26 +769,29 @@ function appPage(opts = {}) {
       <div class="console hidden" id="sshkey-out"></div>
     </div>
 
-    <div class="card">
+    <div class="card tool-card" id="tools-cert-card">
       <h3 style="margin-top:0">${toolsIcon('lock')}TLS certificates (Let's Encrypt)</h3>
       <div class="kv" id="cert-kv"></div>
       <div class="row" style="margin-top:10px">
         <button class="primary" id="btn-cert-editor">Issue cert for this editor</button>
         <button id="btn-cert-redirect">Issue cert for web redirect</button>
+        <button id="btn-cert-ftelnet">Issue cert for fTelnet</button>
       </div>
-      <div class="help muted">Set the cert domain (and optional email) in the Config Editor / Web Redirect
-        sections and Save first. Port 80 must be reachable and DNS must point here. Certbot is installed
+      <div class="help muted">Set the cert domain (and optional email) in the Config Editor, Web Redirect or
+        fTelnet Web Terminal settings and Save first. Port 80 must be reachable and DNS must point here. Certbot is installed
         automatically if missing.</div>
       <div class="console hidden" id="cert-out"></div>
     </div>
 
-    <div class="card">
+    <div class="card tool-card" id="tools-update-card">
       <h3 style="margin-top:0">${toolsIcon('refresh')}Updates</h3>
       <div class="kv" id="update-kv"></div>
       <div class="row" style="margin-top:10px">
         <button id="btn-update-check">Check for updates</button>
         <button class="primary hidden" id="btn-update-apply">Update now</button>
+        <button id="btn-update-verify" type="button">Verify installed files</button>
       </div>
+      <div id="update-verify-out"></div>
       <div class="help muted" id="update-note"></div>
       <div class="console hidden" id="update-notes-out"></div>
       <div id="update-backups-wrap" class="hidden" style="margin-top:14px">
@@ -635,17 +800,30 @@ function appPage(opts = {}) {
       </div>
     </div>
 
-    <div class="card hidden" id="tools-ufw-card">
+    <div class="card tool-card hidden" id="tools-ufwcheck-card">
+      <h3 style="margin-top:0">${toolsIcon('shield')}Firewall check</h3>
+      <p class="muted" style="margin-top:0">A read-only look at this host's own ufw setup: is it on, is
+        incoming traffic denied by default, and do other rules open ports wider than intended. Fixes need
+        you to type FIX, and are refused if they could cut off SSH or your own access to this editor.
+        BBSFirewall never turns ufw on or off. Global Admin only.</p>
+      <div class="row"><button id="btn-fwcheck" type="button">Run check</button>
+        <span class="lmeta" id="fwcheck-meta"></span></div>
+      <ul class="attn" id="fwcheck-list" style="margin-top:12px"></ul>
+      <div id="fwcheck-rules"></div>
+    </div>
+
+    <div class="card tool-card hidden" id="tools-ufw-card">
       <h3 style="margin-top:0">${toolsIcon('shield')}Host firewall (UFW)</h3>
       <div class="kv" id="ufw-kv"></div>
       <div class="kv" id="ufw-auto-kv"></div>
+      <div class="kv" id="ufw-rate-kv"></div>
       <div class="row" style="margin-top:10px">
         <button id="btn-ufw-preview">Preview changes</button>
         <button class="danger" id="btn-ufw-apply" disabled>Apply changes</button>
       </div>
       <div class="help muted">Preview is read-only. Apply requires typing "APPLY" to confirm, and
         always re-checks the live state first. With Auto-apply on, the same changes are made at startup
-        and after each Save. Enable it in Settings &gt; Host Firewall (UFW). Global Admin only.</div>
+        and after each Save. Enable it in the settings above. Global Admin only.</div>
       <div id="ufw-diff-out" class="hidden" style="margin-top:12px"></div>
       <hr style="border-color:var(--border);margin:18px 0">
       <div style="font-weight:600;margin-bottom:6px">Kernel block push</div>
@@ -657,7 +835,7 @@ function appPage(opts = {}) {
       </div>
       <div class="help muted">Blocklist entries and trigger auto-blocks mirrored into ufw as
         <code>deny from</code> rules (tagged <code>bbsfw-auto</code>). Syncs automatically when
-        blocks change; "Sync now" just runs that early. Enable it in Settings &gt; Host Firewall (UFW).</div>
+        blocks change; "Sync now" just runs that early. Enable it in the settings above.</div>
       <div id="ufw-blocks-out" style="margin-top:12px"></div>
       <hr style="border-color:var(--border);margin:18px 0">
       <div class="row">
@@ -669,7 +847,7 @@ function appPage(opts = {}) {
       <div id="ufw-log-out" class="console hidden" style="margin-top:12px"></div>
     </div>
 
-    <div class="card hidden" id="tools-reboot-card">
+    <div class="card tool-card hidden" id="tools-reboot-card">
       <h3 style="margin-top:0">${toolsIcon('power')}Danger zone — full server reboot</h3>
       <div class="kv" id="reboot-kv"></div>
       <div class="row" style="margin-top:10px">
@@ -762,16 +940,22 @@ function appPage(opts = {}) {
     </div>
   </div>
 
+  </div>
+
   <p class="statline" id="statline"></p>
   <p class="footer-credit">Created with love <span class="heart">&#10084;&#65039;</span> by Mark Laudenbach in Iowa, USA.<br>
     <a href="https://github.com/SysopNetwork/BBSFirewall" target="_blank" rel="noopener noreferrer">github.com/SysopNetwork/BBSFirewall</a></p>
+  </main>
+</div>
 </div>
 
 <div class="bar">
   <div class="inner">
     <button class="primary" id="btn-save">Save changes</button>
-    <button id="btn-restart">Restart firewall</button>
+    <button class="hidden" id="btn-discard" type="button">Discard</button>
+    <span class="bar-changes" id="bar-changes">No unsaved changes</span>
     <span class="spacer"></span>
+    <button id="btn-restart">Restart firewall</button>
   </div>
 </div>
 
@@ -916,6 +1100,7 @@ function renderSettings() {
       body.appendChild(div);
     }
     details.appendChild(body);
+    details.dataset.section = sec.name;
     host.appendChild(details);
   }
   host.querySelectorAll("[data-en]").forEach((cb) => {
@@ -933,6 +1118,7 @@ function renderSettings() {
     host.querySelectorAll(".field.master-only input, .field.master-only select, .field.master-only button")
       .forEach((c) => { c.disabled = true; });
   }
+  placeSettings();
 }
 
 function isMasterAdmin() {
@@ -952,6 +1138,7 @@ function renderFiles() {
   checkTrustedHosts();
   checkApiHosts();
   checkStatusHosts();
+  renderListTables();
 }
 
 function checkTrustedHosts() {
@@ -1014,6 +1201,7 @@ document.addEventListener("click", (e) => {
   const lines = ta.value.split(/\\r?\\n/).map((l) => l.trim());
   if (lines.includes(line)) { notice("ok", line + " is already in the list."); return; }
   ta.value = (ta.value && !ta.value.endsWith("\\n") ? ta.value + "\\n" : ta.value) + line + "\\n";
+  ta.dispatchEvent(new Event("input", { bubbles: true }));
   notice("ok", "Added " + line + " — click Save to apply.");
 });
 
@@ -1090,6 +1278,9 @@ function pill(ok, textOk, textBad, warn) {
   return '<span class="pill ' + cls + '">' + esc(ok ? textOk : textBad) + "</span>";
 }
 
+const FTELNET_CERT_SOURCES = { ftelnet: "its own certificate (certs/ftelnet)", redirect: "the web redirect certificate",
+  custom: "the file set in FTELNET_CERT_PATH", none: "no certificate found, so wss:// is refused" };
+
 function renderTools() {
   const h = DATA.health || {};
   const g = h.geoip || {};
@@ -1118,7 +1309,9 @@ function renderTools() {
   $("#cert-kv").innerHTML =
     "<div><b>certbot</b>" + pill(!!h.certbotInstalled, "installed", "not installed (auto-installs on issue)", true) + "</div>" +
     certRow("This editor", c.editor, (h.domains || {}).editor) +
-    certRow("Web redirect", c.redirect, (h.domains || {}).redirect);
+    certRow("Web redirect", c.redirect, (h.domains || {}).redirect) +
+    certRow("fTelnet (wss://)", c.ftelnet, (h.domains || {}).ftelnet) +
+    (c.ftelnet ? "<div><b>&nbsp;&nbsp;using</b><span class='muted'>" + esc(FTELNET_CERT_SOURCES[c.ftelnet.source] || "") + "</span></div>" : "");
 
   renderRebootKv(h);
 }
@@ -1132,7 +1325,7 @@ function renderRebootKv(h) {
   if (!kv) return;
   if (!h.rebootEnabled) {
     kv.innerHTML = "<div class='muted'>Disabled. Turn on \\"Allow full server reboot\\" in " +
-      "Settings &gt; Config Editor (and restart) to enable this.</div>";
+      "System &rsaquo; Admin access (and restart) to enable this.</div>";
     $("#btn-reboot").disabled = true;
     return;
   }
@@ -1174,7 +1367,7 @@ function renderUfwKv() {
   $("#ufw-log-out").classList.add("hidden");
   if (!enabled) {
     kv.innerHTML = "<div class='muted'>Disabled. Turn on \\"Enable UFW rule management\\" in " +
-      "Settings &gt; Host Firewall (UFW) (and set the Admin SSH port) to use this.</div>";
+      "the settings above (and set the Admin SSH port) to use this.</div>";
     $("#btn-ufw-preview").disabled = true;
     $("#btn-ufw-log").disabled = true;
     // Pushed rules can outlive UFW_ENABLED being turned off - still show them.
@@ -1255,6 +1448,21 @@ function renderUfwAuto(a) {
   kv.innerHTML = rows;
 }
 
+// Kernel connection-rate limit (UFW_RATE_LIMIT_*), from the same poll.
+function renderUfwRate(r) {
+  const kv = $("#ufw-rate-kv");
+  if (!kv) return;
+  if (!r || !r.enabled) { kv.innerHTML = kvLine("Kernel rate limit", "Off"); return; }
+  let rows = kvLine("Kernel rate limit", r.perMinute + " new connections a minute per address (burst " + r.burst + ") on port " +
+    (r.ports.length ? r.ports.join(", ") : "none"));
+  const d = r.dropped || {};
+  if (d.v4 != null || d.v6 != null) rows += kvLine("Dropped since ufw loaded", (d.v4 || 0) + (d.v6 || 0) + " connection attempts");
+  const last = r.last;
+  if (r.running) rows += kvLine("Last run", "applying…");
+  else if (last) rows += kvLine(last.ok ? "Last run" : "Not applied", fmtDate(last.at) + " (" + last.reason + ")" + (last.ok ? "" : ": " + last.error));
+  kv.innerHTML = rows;
+}
+
 async function refreshUfwBlocks() {
   const kv = $("#ufw-blocks-kv");
   if (!kv) return;
@@ -1266,6 +1474,7 @@ async function refreshUfwBlocks() {
     if (!res.ok || d.error) { $("#ufw-blocks-out").innerHTML = "<div class='notice err'>" + esc(d.error || ("HTTP " + res.status)) + "</div>"; return; }
     renderUfwBlocks(d);
     renderUfwAuto(d.autoApply);
+    renderUfwRate(d.rateLimit);
     // A first sync of a big blocklist can take a while, and an auto-apply run
     // starts a few seconds after a Save - keep polling until both are done.
     const auto = d.autoApply || {};
@@ -1425,6 +1634,159 @@ function confirmUfwApply() {
     runUfwPreview();
   });
 }
+/* ---------- installed-file check ---------- */
+// Compares this install's files with the signed file list of the release it
+// claims to be (GET /api/update/verify). Read-only.
+async function runUpdateVerify() {
+  const btn = $("#btn-update-verify");
+  const out = $("#update-verify-out");
+  btn.disabled = true;
+  out.innerHTML = '<p class="muted">Checking against the signed release…</p>';
+  try {
+    const res = await fetch("api/update/verify", { headers: { "X-CSRF-Token": CSRF } });
+    if (res.status === 401) { location.href = "login"; return; }
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) { out.innerHTML = '<div class="notice err">' + esc(d.error || ("Check failed (HTTP " + res.status + ")")) + "</div>"; return; }
+    if (d.ok) {
+      out.innerHTML = '<div class="notice ok">All ' + esc(d.checked) + " files of v" + esc(d.version) +
+        " match the signed release (" + esc(d.keyName) + " key " + esc(d.keyId) + ").</div>";
+      return;
+    }
+    const list = (label, xs) => (xs && xs.length ? "<p><b>" + esc(label) + ":</b> " + xs.map(esc).join(", ") + "</p>" : "");
+    out.innerHTML = '<div class="notice ' + (d.verifiable ? "err" : "warn") + '">' + esc(d.error || "Could not check.") + "</div>" +
+      (d.verifiable ? list("Missing", d.missing) + list("Altered", d.changed) : "");
+  } catch (e) {
+    out.innerHTML = '<div class="notice err">Check failed: ' + esc(e.message) + "</div>";
+  } finally {
+    btn.disabled = false;
+  }
+}
+$("#btn-update-verify").addEventListener("click", runUpdateVerify);
+
+/* ---------- firewall check ---------- */
+// The last /api/ufw/check report (Global Admin only). The Dashboard's
+// "Needs attention" list reads its failing checks.
+let FWCHECK = null;
+let fwCheckRunning = false;
+const FW_FIX_LABELS = { "default-deny": "Set default deny", logging: "Turn logging on" };
+
+async function runFwCheck() {
+  if (fwCheckRunning) return;
+  fwCheckRunning = true;
+  const btn = $("#btn-fwcheck");
+  btn.disabled = true;
+  $("#fwcheck-meta").textContent = "Checking…";
+  try {
+    const res = await fetch("api/ufw/check", { headers: { "X-CSRF-Token": CSRF } });
+    if (res.status === 401) { location.href = "login"; return; }
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) { $("#fwcheck-meta").textContent = d.error || ("Check failed (HTTP " + res.status + ")"); return; }
+    FWCHECK = d;
+    renderFwCheck();
+    renderAttention();
+  } catch (e) {
+    $("#fwcheck-meta").textContent = "Check failed: " + e.message;
+  } finally {
+    fwCheckRunning = false;
+    btn.disabled = false;
+  }
+}
+
+function fwRuleTable(list, title) {
+  if (!list.length) return "";
+  const canFix = FWCHECK.managementEnabled;
+  return '<h4 style="margin:16px 0 6px">' + esc(title) + "</h4>" +
+    '<div class="ltable-wrap"><table class="ltable"><thead><tr><th></th><th>To</th><th>Action</th><th>From</th><th>Why it is listed</th></tr></thead><tbody>' +
+    list.map((r) => "<tr><td class='c-on'>" +
+      (r.removable && canFix ? '<input type="checkbox" data-fwrule="' + esc(r.key) + '" aria-label="Select rule">' : "") +
+      "</td><td class='addr'>" + esc(r.to + (r.ipv6 ? " (v6)" : "")) + "</td><td>" + esc(r.action) +
+      "</td><td class='addr'>" + esc(r.from) + "</td><td class='note'>" +
+      '<span class="pill ' + (r.level === "bad" ? "bad" : "warn") + '">' + (r.level === "bad" ? "risk" : "check") + "</span> " +
+      esc(r.why) + (r.comment ? " (comment: " + esc(r.comment) + ")" : "") + "</td></tr>").join("") +
+    "</tbody></table></div>";
+}
+
+function renderFwCheck() {
+  const d = FWCHECK;
+  if (!d) return;
+  const bad = d.checks.filter((c) => c.level === "bad").length;
+  const warn = d.checks.filter((c) => c.level === "warn").length;
+  $("#fwcheck-meta").textContent = bad ? bad + " problem(s), " + warn + " to review"
+    : warn ? warn + " item(s) to review" : "All checks pass.";
+  const canFix = d.managementEnabled;
+  $("#fwcheck-list").innerHTML = d.checks.map((c) => {
+    const btn = c.fix && FW_FIX_LABELS[c.fix] && canFix
+      ? '<button class="small" type="button" data-fwfix="' + esc(c.fix) + '">' + esc(FW_FIX_LABELS[c.fix]) + "</button>" : "<span></span>";
+    const stripe = c.level === "bad" ? "bad" : c.level === "warn" ? "warn" : "";
+    return '<li><span class="stripe ' + stripe + '"></span><div><b>' + esc(c.title) + "</b>" +
+      (c.detail ? "<p>" + esc(c.detail) + "</p>" : "") + "</div>" + btn + "</li>";
+  }).join("");
+  const r = d.rules || { managed: [], open: [] };
+  const any = r.managed.length + r.open.length > 0;
+  $("#fwcheck-rules").innerHTML =
+    fwRuleTable(r.managed, "Other rules on ports BBSFirewall manages") +
+    fwRuleTable(r.open, "Other ports open to everyone") +
+    (any && canFix ? '<div class="row" style="margin-top:10px"><button class="danger" type="button" id="btn-fwcheck-remove" disabled>Remove selected rules</button></div>' : "") +
+    (any && !canFix ? '<p class="help muted">Turn on UFW management (UFW_ENABLED) to remove rules from here.</p>' : "");
+}
+
+function fwSelectedRules() {
+  return Array.from(document.querySelectorAll("#fwcheck-rules input[data-fwrule]:checked")).map((i) => i.dataset.fwrule);
+}
+
+function confirmFwFix(action, rules) {
+  const what = action === "remove-rules" ? "Remove " + rules.length + " ufw rule(s) from this host?"
+    : action === "default-deny" ? "Set ufw to deny incoming traffic by default?" : "Turn ufw logging on (low)?";
+  const more = action === "default-deny"
+    ? "Every port without an allow rule becomes unreachable at once. The server refuses this if SSH, the admin SSH port or your own access to this editor would be cut off."
+    : action === "remove-rules"
+      ? "The server refuses this if SSH, the admin SSH port or your own access to this editor would be cut off. A removed rule is not restored automatically."
+      : "Blocked packets are written to the host's ufw log (rate-limited).";
+  modalOpen(
+    '<h3 style="margin-top:0">' + esc(what) + "</h3>" +
+    '<p class="muted">' + esc(more) + "</p>" +
+    '<div class="field"><label for="fw-confirm-input">Type <b>FIX</b> to confirm</label>' +
+    '<input id="fw-confirm-input" type="text" autocomplete="off"></div>' +
+    '<div id="fw-modal-notice"></div>' +
+    '<div class="row" style="margin-top:18px;justify-content:flex-end">' +
+    '<button id="fw-cancel" type="button">Cancel</button>' +
+    '<button class="danger" id="fw-go" type="button" disabled>Apply fix</button></div>'
+  );
+  const input = $("#fw-confirm-input");
+  const goBtn = $("#fw-go");
+  input.addEventListener("input", () => { goBtn.disabled = input.value !== "FIX"; });
+  $("#fw-cancel").addEventListener("click", () => ($("#modal-root").innerHTML = ""));
+  goBtn.addEventListener("click", async () => {
+    goBtn.disabled = true;
+    const r = await api("api/ufw/check/fix", { action, rules, confirm: input.value });
+    const d = r.data || {};
+    if (!(r.ok && d.ok)) {
+      const mn = $("#fw-modal-notice");
+      if (mn) mn.innerHTML = '<div class="notice err">' + esc(d.error || "Fix failed.") + "</div>";
+      goBtn.disabled = false;
+      return;
+    }
+    $("#modal-root").innerHTML = "";
+    notice("ok", d.changes && d.changes.length ? "Done: " + d.changes.join("; ") + "." : "Nothing needed changing.");
+    runFwCheck();
+  });
+}
+
+$("#btn-fwcheck").addEventListener("click", runFwCheck);
+$("#tools-ufwcheck-card").addEventListener("click", (e) => {
+  const f = e.target.closest && e.target.closest("[data-fwfix]");
+  if (f) { confirmFwFix(f.dataset.fwfix, []); return; }
+  if (e.target.id === "btn-fwcheck-remove") {
+    const sel = fwSelectedRules();
+    if (sel.length) confirmFwFix("remove-rules", sel);
+  }
+});
+$("#tools-ufwcheck-card").addEventListener("change", (e) => {
+  if (!e.target.dataset || e.target.dataset.fwrule == null) return;
+  const b = $("#btn-fwcheck-remove");
+  if (b) b.disabled = fwSelectedRules().length === 0;
+});
+
 const btnUfwApply = $("#btn-ufw-apply");
 if (btnUfwApply) btnUfwApply.addEventListener("click", () => { if (lastUfwHadChanges) confirmUfwApply(); });
 
@@ -1458,7 +1820,7 @@ async function runTool(btn, outSel, url, body) {
   const out = $(outSel);
   out.classList.remove("hidden");
   out.textContent = "Working... this can take a minute.";
-  document.querySelectorAll("#tab-tools button").forEach((b) => (b.disabled = true));
+  document.querySelectorAll(".tool-card button").forEach((b) => (b.disabled = true));
   try {
     const r = await api(url, body);
     const d = r.data || {};
@@ -1467,12 +1829,12 @@ async function runTool(btn, outSel, url, body) {
       notice("ok", "Done.");
       await loadHealth();
     } else {
-      notice("err", d.error || "Action failed — see console output in the Tools tab.");
+      notice("err", d.error || "Action failed — see the output on this page.");
     }
   } catch (e) {
     out.textContent = "Request failed: " + e.message;
   } finally {
-    document.querySelectorAll("#tab-tools button").forEach((b) => (b.disabled = false));
+    document.querySelectorAll(".tool-card button").forEach((b) => (b.disabled = false));
   }
 }
 
@@ -1490,6 +1852,7 @@ async function loadUpdateInfo() {
     if (!d) return;
     DATA.update = d;
     renderUpdate();
+    renderAttention();
   } catch (e) { /* Tools tab just keeps showing its last-known state */ }
 }
 
@@ -1598,17 +1961,17 @@ function confirmUpdateModal(title, warning, actionLabel, onGo) {
 
 async function runUpdateAction(url, body, workingMsg) {
   notice("warn", workingMsg);
-  document.querySelectorAll("#tab-tools button").forEach((b) => (b.disabled = true));
+  document.querySelectorAll(".tool-card button").forEach((b) => (b.disabled = true));
   const r = await api(url, body);
   const d = r.data || {};
   if (!(r.ok && d.ok)) {
-    document.querySelectorAll("#tab-tools button").forEach((b) => (b.disabled = false));
+    document.querySelectorAll(".tool-card button").forEach((b) => (b.disabled = false));
     notice("err", d.error || "Action failed.");
     await loadUpdateInfo();
     return;
   }
   if (!d.restarting) {
-    document.querySelectorAll("#tab-tools button").forEach((b) => (b.disabled = false));
+    document.querySelectorAll(".tool-card button").forEach((b) => (b.disabled = false));
     notice("ok", d.message || "Done.");
     await loadUpdateInfo();
     return;
@@ -1750,11 +2113,11 @@ const LOG_RECENT_DAYS = 30;
 
 // Reuses the same icon language as the Settings sections (network = telnet,
 // terminal = SSH, redirect = web redirect, file = generic/fallback).
-const LOG_TYPE_ICONS = { telnet: "network", ssh: "terminal", "ssh-passthrough": "terminal", web: "redirect", ufw: "shield" };
+const LOG_TYPE_ICONS = { telnet: "network", ssh: "terminal", "ssh-passthrough": "terminal", ftelnet: "network", rlogin: "network", web: "redirect", ufw: "shield" };
 
 // Plain display names for the raw proxy/folder names, same "label by name, not
 // filename" convention as the Lists tab sections.
-const LOG_TYPE_LABELS = { telnet: "Telnet", ssh: "SSH", "ssh-passthrough": "SSH Passthrough", web: "Web Redirect",
+const LOG_TYPE_LABELS = { telnet: "Telnet", ssh: "SSH", "ssh-passthrough": "SSH Passthrough", ftelnet: "fTelnet", rlogin: "RLogin", web: "Web Redirect",
   ufw: "Host Firewall (UFW)", "config-editor": "Config Editor" };
 function logTypeLabel(proxy) { return LOG_TYPE_LABELS[proxy] || proxy; }
 
@@ -2240,7 +2603,7 @@ document.addEventListener("click", (e) => {
 
 function collect() {
   const env = {};
-  document.querySelectorAll("#tab-settings [data-key]").forEach((ctrl) => {
+  document.querySelectorAll("#tab-settings [data-key], #pages [data-key]").forEach((ctrl) => {
     const key = ctrl.dataset.key;
     const cb = document.getElementById("en_" + key);
     env[key] = { value: ctrl.value, enabled: cb ? cb.checked : true, required: !cb };
@@ -2258,6 +2621,10 @@ function collect() {
     // Each list as this page loaded it: the server only rewrites the lists
     // that were edited, and keeps lines added on disk since (auto-blocks).
     filesBase: Object.fromEntries(Object.entries(DATA.files || {}).map(([k, v]) => [k, v.content || ""])),
+    // Additional listeners, and listeners.json as this page loaded it (the
+    // server refuses the save if the file changed on disk since).
+    listeners: listenerPayload(),
+    listenersBase: (DATA.listeners && DATA.listeners.base) || "",
   };
 }
 
@@ -2283,6 +2650,7 @@ async function loadHealth() {
     if (!res.ok) return;
     DATA.health = await res.json();
     renderTools();
+    renderAttention();
   } catch (e) { /* Tools tab just keeps showing its last-known state */ }
 }
 
@@ -2334,6 +2702,7 @@ async function load(attempt) {
   renderSettings();
   renderFiles();
   renderTools();
+  resetListeners();
   const st = DATA.status || {};
   $("#hdr-ver").textContent = "v" + (st.version || "?");
   $("#statline").textContent = "BBSFirewall v" + (st.version || "?") + " · pid " + st.pid +
@@ -2342,37 +2711,719 @@ async function load(attempt) {
   updateAddIpButtons();
   $("#tools-reboot-card").classList.toggle("hidden", st.role !== "master_admin");
   $("#tools-ufw-card").classList.toggle("hidden", st.role !== "master_admin");
+  $("#tools-ufwcheck-card").classList.toggle("hidden", st.role !== "master_admin");
+  if (st.role === "master_admin" && !FWCHECK) runFwCheck(); // feeds the Dashboard too
   $("#btn-sshkey").disabled = st.role !== "master_admin";
+  $("#btn-update-verify").disabled = st.role !== "master_admin";
   $("#sshkey-master-note").classList.toggle("hidden", st.role === "master_admin");
   renderUfwKv();
   renderUpdate();
+  BASELINE = snapshotForm();
+  updateDirty();
+  if (currentPage === "dashboard") refreshDash();
   loadHealth(); // don't await — Tools-tab data can arrive after the rest of the page
   loadUpdateInfo(); // same — hits GitHub, must not hold up the rest of the page
 }
 
-/* ---------- tab switching ---------- */
-const TAB_NAMES = ["settings", "lists", "tools", "performance", "logs"];
-function activateTab(name) {
-  document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
-  for (const n of TAB_NAMES) $("#tab-" + n).classList.toggle("hidden", n !== name);
-  perfLoop(name === "performance" && $("#perf-auto").checked);
-  if (name === "logs") refreshLogs();
-  // Don't keep polling a followed log file from another tab.
-  else if ($("#logs-view-follow").checked) { $("#logs-view-follow").checked = false; stopFollow(); }
+/* ---------- unsaved changes ---------- */
+// The form as last loaded or saved. Every edit is compared against it, so
+// typing a value back to what it was clears the warning too.
+let BASELINE = null;
+let DIRTY_PAGES = new Set();
+const LIST_LABELS = { whitelist: "Whitelist", blocklist: "Blocklist", trustedhosts: "Trusted Hosts", triggers: "Triggers",
+  apihosts: "API Trusted Hosts", statushosts: "Status Endpoint Trusted Hosts" };
+
+function snapshotForm() {
+  const c = collect();
+  return { env: c.env, files: c.files, listeners: JSON.stringify(LST) };
 }
-$("#tabs").addEventListener("click", (e) => {
-  const btn = e.target.closest("button[data-tab]");
-  if (btn) activateTab(btn.dataset.tab);
+
+function pageOfSection(name) {
+  const p = PAGES.find((x) => x.slots.includes("settings:" + name));
+  return p ? p.id : "other";
+}
+function pageOfList(name) {
+  const p = PAGES.find((x) => x.slots.includes("list:" + name));
+  return p ? p.id : "other";
+}
+
+function pendingChanges() {
+  if (!BASELINE || !DATA) return [];
+  const now = snapshotForm();
+  const out = [];
+  for (const sec of DATA.sections || []) {
+    for (const f of sec.fields) {
+      const a = BASELINE.env[f.key];
+      const b = now.env[f.key];
+      if (!a || !b) continue;
+      if (a.value !== b.value || a.enabled !== b.enabled) out.push({ label: f.label, page: pageOfSection(sec.name) });
+    }
+  }
+  for (const n of Object.keys(now.files)) {
+    if (now.files[n] !== BASELINE.files[n]) out.push({ label: LIST_LABELS[n] || n, page: pageOfList(n) });
+  }
+  if (now.listeners !== BASELINE.listeners) out.push({ label: "Additional listeners", page: "listeners" });
+  return out;
+}
+
+let dirtyQueued = false;
+function updateDirty() {
+  dirtyQueued = false;
+  const ch = pendingChanges();
+  DIRTY_PAGES = new Set(ch.map((c) => c.page));
+  const bar = $(".bar");
+  bar.classList.toggle("dirty", ch.length > 0);
+  $("#btn-discard").classList.toggle("hidden", ch.length === 0);
+  $("#bar-changes").textContent = ch.length === 0 ? "No unsaved changes"
+    : ch.length + (ch.length === 1 ? " unsaved change: " : " unsaved changes: ") + ch.map((c) => c.label).join(", ");
+  $("#bar-changes").title = ch.map((c) => c.label).join(", ");
+  renderNav();
+}
+function queueDirty() {
+  if (dirtyQueued) return;
+  dirtyQueued = true;
+  setTimeout(updateDirty, 0);
+}
+document.addEventListener("input", (e) => { if (e.target.closest && e.target.closest("#pages")) queueDirty(); });
+document.addEventListener("change", (e) => { if (e.target.closest && e.target.closest("#pages")) queueDirty(); });
+
+$("#btn-discard").addEventListener("click", () => {
+  if (!DATA) return;
+  renderSettings();
+  renderFiles();
+  resetListeners();
+  updateAddIpButtons();
+  updateDirty();
+  notice("ok", "Changes discarded.");
 });
 
-/* Header brand: click / Enter / Space returns to the Settings tab. */
-const brandHome = $("#brand-home");
-if (brandHome) {
-  brandHome.addEventListener("click", () => activateTab("settings"));
-  brandHome.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activateTab("settings"); }
+window.addEventListener("beforeunload", (e) => {
+  if (pendingChanges().length) { e.preventDefault(); e.returnValue = ""; }
+});
+
+/* ---------- address lists as tables ---------- */
+// The textarea stays the single source of truth (Save sends it as before);
+// the table is a view of it. Remove and Add edit the text and fire "input",
+// so the trusted-host checks and the unsaved-changes bar see the change.
+const TABLE_LISTS = ["whitelist", "blocklist", "trustedhosts", "apihosts", "statushosts"];
+const LIST_ROW_LIMIT = 300;
+const LIST_MODE_KEY = "bbsfw-list-text";
+
+function listTextModes() {
+  try { return new Set(JSON.parse(localStorage.getItem(LIST_MODE_KEY) || "[]")); } catch (e) { return new Set(); }
+}
+function saveListTextModes(set) {
+  try { localStorage.setItem(LIST_MODE_KEY, JSON.stringify(Array.from(set))); } catch (e) { /* per-viewer convenience only */ }
+}
+
+function parseListLines(text) {
+  return text.split(NL).map((raw, i) => {
+    const hash = raw.indexOf("#");
+    const addr = (hash === -1 ? raw : raw.slice(0, hash)).trim();
+    const note = hash === -1 ? "" : raw.slice(hash + 1).trim();
+    return { i, addr, note };
+  }).filter((r) => r.addr);
+}
+
+function ensureListTools(n) {
+  const ta = $("#ta-" + n);
+  if (!ta || $("#lt-" + n)) return;
+  const box = el("div");
+  box.id = "lt-" + n;
+  box.innerHTML =
+    '<div class="ltools">' +
+      '<input type="text" id="lt-filter-' + n + '" placeholder="Filter" aria-label="Filter ' + esc(LIST_LABELS[n]) + '">' +
+      '<button class="small" type="button" data-list-text="' + n + '">Edit as text</button>' +
+    "</div>" +
+    '<div class="ltools lt-add">' +
+      '<input type="text" id="lt-addr-' + n + '" placeholder="IP or CIDR, e.g. 203.0.113.0/24" aria-label="Address to add">' +
+      '<input type="text" class="grow" id="lt-note-' + n + '" placeholder="Note (optional)" aria-label="Note">' +
+      '<button class="small" type="button" data-list-add="' + n + '">Add</button>' +
+    "</div>" +
+    '<div class="ltable-wrap"><table class="ltable"><thead><tr><th>Address</th><th>Note</th><th></th></tr></thead>' +
+      '<tbody id="lt-body-' + n + '"></tbody></table></div>' +
+    '<p class="lmeta" id="lt-meta-' + n + '"></p>';
+  ta.parentNode.insertBefore(box, ta);
+  $("#lt-filter-" + n).addEventListener("input", () => renderListTable(n));
+  $("#lt-addr-" + n).addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addListEntry(n); } });
+  $("#lt-note-" + n).addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addListEntry(n); } });
+  ta.addEventListener("input", () => renderListTable(n));
+}
+
+function renderListTables() {
+  for (const n of TABLE_LISTS) { ensureListTools(n); renderListTable(n); }
+}
+
+function renderListTable(n) {
+  const ta = $("#ta-" + n);
+  const body = $("#lt-body-" + n);
+  if (!ta || !body) return;
+  const textMode = listTextModes().has(n);
+  const readOnly = ta.readOnly;
+  $("#lt-" + n).querySelector(".ltable-wrap").classList.toggle("hidden", textMode);
+  $("#lt-" + n).querySelector(".lt-add").classList.toggle("hidden", textMode || readOnly);
+  $("#lt-filter-" + n).classList.toggle("hidden", textMode);
+  ta.classList.toggle("hidden", !textMode);
+  $("#lt-" + n).querySelector("[data-list-text]").textContent = textMode ? "Show as table" : "Edit as text";
+  const meta = $("#lt-meta-" + n);
+  if (textMode) { meta.textContent = ""; return; }
+
+  const rows = parseListLines(ta.value);
+  const f = $("#lt-filter-" + n).value.trim().toLowerCase();
+  const shown = f ? rows.filter((r) => (r.addr + " " + r.note).toLowerCase().includes(f)) : rows;
+  body.innerHTML = shown.slice(0, LIST_ROW_LIMIT).map((r) =>
+    "<tr><td class='addr'>" + esc(r.addr) + "</td><td class='note'>" + esc(r.note) + "</td><td class='act'>" +
+    (readOnly ? "" : "<button class='small' type='button' data-list-del='" + n + "' data-line='" + r.i + "'>Remove</button>") +
+    "</td></tr>").join("") ||
+    "<tr><td colspan='3' class='muted'>" + (rows.length ? "No entries match the filter." : "No entries yet.") + "</td></tr>";
+  meta.textContent = rows.length === 0 ? "" :
+    (shown.length > LIST_ROW_LIMIT ? "Showing " + LIST_ROW_LIMIT + " of " + shown.length + " matching entries. Use the filter to narrow it down. "
+      : (f ? shown.length + " of " + rows.length + " entries match. " : rows.length + (rows.length === 1 ? " entry. " : " entries. "))) +
+    "Changes apply when you click Save.";
+}
+
+function setListText(n, text) {
+  const ta = $("#ta-" + n);
+  ta.value = text;
+  ta.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function addListEntry(n) {
+  const addrEl = $("#lt-addr-" + n);
+  const noteEl = $("#lt-note-" + n);
+  const addr = addrEl.value.trim();
+  const note = noteEl.value.trim();
+  if (!addr) { addrEl.focus(); return; }
+  if (addr.includes(" ") || addr.includes("#")) { notice("err", "Enter one IP address or CIDR range, without spaces."); addrEl.focus(); return; }
+  const ta = $("#ta-" + n);
+  if (parseListLines(ta.value).some((r) => r.addr === addr)) { notice("ok", addr + " is already in the list."); return; }
+  const line = note ? addr + "  # " + note : addr;
+  setListText(n, (ta.value && !ta.value.endsWith(NL) ? ta.value + NL : ta.value) + line + NL);
+  addrEl.value = "";
+  noteEl.value = "";
+  addrEl.focus();
+}
+
+document.addEventListener("click", (e) => {
+  const del = e.target.closest && e.target.closest("[data-list-del]");
+  if (del) {
+    const n = del.dataset.listDel;
+    const lines = $("#ta-" + n).value.split(NL);
+    lines.splice(parseInt(del.dataset.line, 10), 1);
+    setListText(n, lines.join(NL));
+    return;
+  }
+  const add = e.target.closest && e.target.closest("[data-list-add]");
+  if (add) { addListEntry(add.dataset.listAdd); return; }
+  const tog = e.target.closest && e.target.closest("[data-list-text]");
+  if (tog) {
+    const n = tog.dataset.listText;
+    const set = listTextModes();
+    if (set.has(n)) set.delete(n); else set.add(n);
+    saveListTextModes(set);
+    renderListTable(n);
+  }
+});
+
+/* ---------- additional listeners ---------- */
+// LST is the page's working copy of listeners.json, one object per row with
+// every field as the form holds it (numbers as typed). The server normalizes
+// and validates on Save; listenerPayload() only turns digit strings into
+// numbers so an untouched row compares equal to the file.
+let LST = [];
+const LST_FIELDS = ["name", "type", "port", "backendHost", "backendPort", "maxConnections"];
+const LST_BOOLS = ["enabled", "proxyProtocol"];
+
+function lstRow(item) {
+  const s = (v) => (v == null || (typeof v === "number" && isNaN(v)) ? "" : String(v));
+  return { id: s(item.id), enabled: item.enabled !== false, name: s(item.name), type: s(item.type) || "telnet",
+    port: s(item.port), backendHost: s(item.backendHost), backendPort: s(item.backendPort),
+    proxyProtocol: item.proxyProtocol === true, maxConnections: s(item.maxConnections == null ? 0 : item.maxConnections) };
+}
+
+function isDigits(v) {
+  if (!v.length) return false;
+  for (const ch of v) if (ch < "0" || ch > "9") return false;
+  return true;
+}
+
+function listenerPayload() {
+  const num = (v) => (isDigits(String(v).trim()) ? parseInt(String(v).trim(), 10) : String(v).trim());
+  return LST.map((r) => ({ id: r.id, name: r.name.trim(), enabled: r.enabled, type: r.type, port: num(r.port),
+    backendHost: r.backendHost.trim(), backendPort: num(r.backendPort), proxyProtocol: r.proxyProtocol,
+    maxConnections: String(r.maxConnections).trim() === "" ? 0 : num(r.maxConnections) }));
+}
+
+function resetListeners() {
+  const L = DATA.listeners || { items: [] };
+  LST = (L.items || []).map(lstRow);
+  renderListeners();
+}
+
+function lstStatus(r) {
+  const st = ((DATA.listeners && DATA.listeners.status) || []).find((x) => x.id === r.id);
+  if (!r.enabled) return '<span class="muted">off</span>';
+  if (!st) return '<span class="pill warn" title="Not running yet: save, or restart if settings changed too">not running</span>';
+  if (st.up) return '<span class="pill good">listening</span>' + (st.active ? ' <span class="muted">' + st.active + " on</span>" : "");
+  return '<span class="pill bad" title="' + esc(st.error || "") + '">' + esc(st.error ? "error" : st.state) + "</span>";
+}
+
+function renderListeners() {
+  const body = $("#lst-body");
+  if (!body) return;
+  const L = DATA.listeners || {};
+  const types = L.types || { telnet: "Telnet" };
+  const max = L.max || 32;
+  body.innerHTML = LST.map((r, i) => {
+    const opts = Object.keys(types).map((t) => '<option value="' + esc(t) + '"' + (t === r.type ? " selected" : "") + ">" + esc(types[t]) + "</option>").join("");
+    const txt = (f, cls, extra) => '<td class="' + cls + '"><input type="text" data-li="' + i + '" data-lf="' + f + '" value="' + esc(r[f]) + '"' + (extra || "") + "></td>";
+    return '<tr data-row="' + i + '">' +
+      '<td class="c-on"><input type="checkbox" data-li="' + i + '" data-lf="enabled" aria-label="Enabled"' + (r.enabled ? " checked" : "") + "></td>" +
+      txt("name", "c-name", ' maxlength="40" aria-label="Name" placeholder="Door games"') +
+      '<td class="c-type"><select data-li="' + i + '" data-lf="type" aria-label="Type">' + opts + "</select></td>" +
+      txt("port", "c-port", ' inputmode="numeric" aria-label="Incoming port" placeholder="2323"') +
+      txt("backendHost", "c-host", ' aria-label="Backend host" placeholder="127.0.0.1"') +
+      txt("backendPort", "c-port", ' inputmode="numeric" aria-label="Backend port" placeholder="2324"') +
+      '<td class="c-pp"><input type="checkbox" data-li="' + i + '" data-lf="proxyProtocol" aria-label="Send PROXY header"' + (r.proxyProtocol ? " checked" : "") + "></td>" +
+      txt("maxConnections", "c-max", ' inputmode="numeric" aria-label="Max connections"') +
+      '<td class="c-state">' + lstStatus(r) + "</td>" +
+      '<td class="act"><button class="small" type="button" data-ldel="' + i + '">Remove</button></td></tr>';
+  }).join("") || '<tr><td colspan="10" class="muted">No additional listeners. The main telnet, SSH and fTelnet ports are on their own pages.</td></tr>';
+  $("#lst-add").disabled = LST.length >= max;
+  $("#lst-meta").textContent = L.error ? "listeners.json could not be read: " + L.error + " Fix the file, or add listeners here and Save to replace it."
+    : (LST.length ? LST.length + " of at most " + max + ". Changes apply when you click Save." : "");
+}
+
+// A listener binds a moment after Save, so its status is fetched again a bit
+// later. Only the status cells are redrawn, never the inputs being edited.
+async function refreshListenerStatus() {
+  try {
+    const res = await fetch("api/config", { headers: { "X-CSRF-Token": CSRF }, cache: "no-store" });
+    if (!res.ok) return;
+    const d = await res.json();
+    if (!DATA.listeners || !d.listeners) return;
+    DATA.listeners.status = d.listeners.status;
+    LST.forEach((r, i) => {
+      const cell = document.querySelector('#lst-body tr[data-row="' + i + '"] td.c-state');
+      if (cell) cell.innerHTML = lstStatus(r);
+    });
+  } catch (e) { /* keep the last status */ }
+}
+
+function newListenerId() {
+  let id;
+  do { id = "l" + Math.random().toString(16).slice(2, 10); } while (LST.some((r) => r.id === id));
+  return id;
+}
+
+$("#lst-body").addEventListener("input", (e) => {
+  const t = e.target;
+  if (!t.dataset || t.dataset.li == null) return;
+  const r = LST[parseInt(t.dataset.li, 10)];
+  if (!r) return;
+  const f = t.dataset.lf;
+  if (LST_BOOLS.includes(f)) r[f] = t.checked;
+  else if (LST_FIELDS.includes(f)) r[f] = t.value;
+});
+$("#lst-body").addEventListener("change", (e) => {
+  const t = e.target;
+  if (!t.dataset || t.dataset.li == null) return;
+  const r = LST[parseInt(t.dataset.li, 10)];
+  if (!r) return;
+  const f = t.dataset.lf;
+  if (LST_BOOLS.includes(f)) r[f] = t.checked;
+  else if (LST_FIELDS.includes(f)) r[f] = t.value;
+  if (f === "enabled") renderListeners();
+});
+$("#lst-body").addEventListener("click", (e) => {
+  const b = e.target.closest && e.target.closest("[data-ldel]");
+  if (!b) return;
+  LST.splice(parseInt(b.dataset.ldel, 10), 1);
+  renderListeners();
+  queueDirty();
+});
+$("#lst-add").addEventListener("click", () => {
+  LST.push(lstRow({ id: newListenerId(), enabled: true, type: "telnet", backendHost: "127.0.0.1", maxConnections: 0 }));
+  renderListeners();
+  queueDirty();
+  const inp = document.querySelector('#lst-body tr[data-row="' + (LST.length - 1) + '"] input[data-lf="name"]');
+  if (inp) inp.focus();
+});
+
+/* ---------- dashboard ---------- */
+let dashTimer = null;
+let dashBlocksAt = 0;
+let LAST_STATS = null;
+
+function dashLoop(on) {
+  if (dashTimer) { clearInterval(dashTimer); dashTimer = null; }
+  if (on) { refreshDash(); dashTimer = setInterval(refreshDash, 10000); }
+}
+
+async function refreshDash() {
+  if (!DATA) return;
+  try {
+    const r = await fetch("api/stats", { headers: { "X-CSRF-Token": CSRF } });
+    if (r.status === 401) { location.href = "login"; return; }
+    if (r.ok) LAST_STATS = await r.json();
+  } catch (e) { /* keep the last numbers */ }
+  renderDashStats();
+  renderAttention();
+  if (Date.now() - dashBlocksAt > 30000) { dashBlocksAt = Date.now(); refreshDashBlocks(); }
+}
+
+function renderDashStats() {
+  const d = LAST_STATS;
+  if (!d) return;
+  const svcs = d.services || [];
+  $("#dash-services").innerHTML = svcs.map((s) => {
+    const cls = !s.enabled ? "off" : s.up ? "up" : "down";
+    const ports = (s.ports || []).length ? " :" + s.ports.join(" / :") : "";
+    const state = !s.enabled ? " · off" : s.up ? "" : " · not listening";
+    return '<span class="svc ' + cls + '">' + esc(s.label + ports + (s.detail && s.enabled ? " " + s.detail : "") + state) + "</span>";
+  }).join("") || '<span class="muted">Service status needs a newer server.</span>';
+
+  const fw = d.firewall || {};
+  const t = fw.totals || {};
+  const ipf = fw.ipfilter || {};
+  const kpi = (k, v, sub) => '<div class="kpi"><div class="k">' + esc(k) + '</div><div class="v">' + esc(v) + "</div>" +
+    '<div class="s">' + esc(sub || "") + "</div></div>";
+  $("#dash-kpis").innerHTML =
+    kpi("Callers connected now", fw.activeTotal != null ? fw.activeTotal : "n/a",
+      Object.entries(fw.active || {}).filter((x) => x[1] > 0).map((x) => x[0] + " " + x[1]).join(" · ") || "nobody online") +
+    kpi("Connections since start", t.accepted != null ? t.accepted : "n/a", "refused at the cap: " + (t.rejected || 0)) +
+    kpi("Trigger auto-blocks", t.triggerBlocks != null ? t.triggerBlocks : "n/a", "since start") +
+    kpi("Blocklist", ipf.blocklistSize != null ? ipf.blocklistSize : "n/a",
+      (ipf.temporarilyBlockedIPs ? ipf.temporarilyBlockedIPs + " more blocked for now" : "no temporary blocks"));
+
+  const host = d.host || {};
+  const memUsed = host.memTotalBytes - host.memFreeBytes;
+  const memPct = host.memTotalBytes ? Math.round((memUsed / host.memTotalBytes) * 100) : null;
+  const cpuPct = host.cpu && host.cpu.percent != null ? host.cpu.percent : null;
+  const diskPct = d.disk && d.disk.totalBytes ? Math.round((d.disk.usedBytes / d.disk.totalBytes) * 100) : null;
+  const rate = (fw.rate && fw.rate.current) || {};
+  const meter = (label, pct, text) => '<div class="mrow"><span>' + esc(label) + "</span>" +
+    (pct == null ? "<span></span>" : '<div class="' + meterClass(pct) + '"><i style="width:' + Math.max(0, Math.min(100, pct)) + '%"></i></div>') +
+    "<span>" + esc(text) + "</span></div>";
+  $("#dash-meters").innerHTML =
+    meter("CPU", cpuPct, cpuPct == null ? "sampling" : cpuPct + " %") +
+    meter("Memory", memPct, memPct == null ? "n/a" : memPct + " %") +
+    meter("Disk", diskPct, diskPct == null ? "n/a" : diskPct + " %") +
+    meter("Bandwidth", null, fmtMbit((rate.fromClient || 0) + (rate.fromBackend || 0))) +
+    meter("Up", null, fmtDur(host.procUptimeSec));
+}
+
+function fieldValue(key) {
+  for (const sec of DATA.sections || []) for (const f of sec.fields) if (f.key === key) return f.enabled === false ? "" : String(f.value || "");
+  return "";
+}
+
+// Each check: [severity "bad"|"warn", title, explanation, page to fix it on].
+function attentionItems() {
+  const out = [];
+  const st = DATA.status || {};
+  const h = DATA.health;
+  const u = DATA.update;
+  if (LAST_STATS && LAST_STATS.services) {
+    for (const s of LAST_STATS.services) {
+      if (s.enabled && !s.up) out.push(["bad", s.label + " is not listening", "It is turned on but nothing answers on port " + (s.ports || []).join(", ") + ". Check the log for a port conflict or certificate error.", "logs"]);
+    }
+  }
+  if (!st.mfaEnabled) out.push(["warn", "Your account has no two-factor login", "Anyone with your password can sign in. Turn on MFA in Security Settings (your name, top right).", null]);
+  const level = fieldValue("LOG_FILE_LEVEL") || "connections";
+  if (fieldValue("LOG_FILE_ENABLED") === "false" || level === "off" || level === "blocked") {
+    out.push(["warn", "Admin sign-ins are not being logged", "File logging is off or set below 'connections', so sign-ins and admin changes never reach the log files.", "maint"]);
+  }
+  const th = (DATA.files && DATA.files.trustedhosts && DATA.files.trustedhosts.content) || "";
+  if (parseListLines(th).some((r) => r.addr === "0.0.0.0/0" || r.addr === "::/0")) {
+    out.push(["warn", "The config editor is open to every address", "Trusted Hosts contains 0.0.0.0/0 or ::/0. Limit it to the networks you manage from.", "access"]);
+  }
+  if (h) {
+    const certs = [["Editor certificate", h.certs && h.certs.editor, true],
+      ["Web redirect certificate", h.certs && h.certs.redirect, fieldValue("HTTPS_REDIRECT_ENABLED") === "true"],
+      ["fTelnet certificate", h.certs && h.certs.ftelnet, fieldValue("FTELNET_ENABLED") === "true"]];
+    for (const [name, c, needed] of certs) {
+      if (!needed || !c) continue;
+      if (!c.exists) out.push(["bad", name + " is missing", "No certificate file at " + c.path + ".", "certs"]);
+      else if (c.daysLeft != null && c.daysLeft < 0) out.push(["bad", name + " has expired", "It expired " + (-c.daysLeft) + " days ago.", "certs"]);
+      else if (c.daysLeft != null && c.daysLeft < 14) out.push(["warn", name + " expires in " + c.daysLeft + " days", "Automatic renewal should have run by now. Check it on the Certificates page.", "certs"]);
+    }
+    if (fieldValue("BLOCKED_COUNTRIES") && h.geoip && !h.geoip.exists) {
+      out.push(["bad", "Country blocking has no database", "Countries are listed but the GeoIP database is not downloaded, so nobody is blocked by country.", "countries"]);
+    }
+    if ((fieldValue("SSH_MODE") || "off") === "terminate" && h.sshHostKey && !h.sshHostKey.exists) {
+      out.push(["bad", "SSH has no host key", "SSH is set to terminate but no host key exists, so SSH cannot start.", "ssh"]);
+    }
+  }
+  if (u && u.updateAvailable) out.push(["warn", "Version " + u.latestVersion + " is available", "You are running v" + (st.version || "?") + ".", "maint"]);
+  // Firewall check (Global Admin only): each failing check, warnings folded into one line.
+  if (FWCHECK && FWCHECK.checks) {
+    for (const c of FWCHECK.checks) if (c.level === "bad") out.push(["bad", "Host firewall: " + c.title, c.detail || "", "ufw"]);
+    const w = FWCHECK.checks.filter((c) => c.level === "warn");
+    if (w.length) out.push(["warn", "Host firewall: " + w.length + " item(s) to review", w.map((c) => c.title).join("; "), "ufw"]);
+  }
+  return out;
+}
+
+function renderAttention() {
+  const host = $("#dash-attn");
+  if (!host || !DATA) return;
+  const items = attentionItems();
+  host.innerHTML = items.length ? items.map(([sev, title, text, page]) =>
+    '<li><span class="stripe ' + sev + '"></span><div><b>' + esc(title) + "</b><p>" + esc(text) + "</p></div>" +
+    (page ? '<a class="small" href="#' + page + '" data-page="' + page + '">Open</a>' : "<span></span>") + "</li>").join("")
+    : '<li><span class="stripe"></span><div><b>Nothing needs you right now</b><p>Services are up, certificates are current and the basic safety checks pass.</p></div><span></span></li>';
+  const link = document.querySelector('#nav a[data-page="dashboard"]');
+  if (link) link.title = items.length ? items.length + " item(s) need attention" : "";
+}
+
+async function refreshDashBlocks() {
+  const out = $("#dash-blocks");
+  const today = new Date();
+  const ymd = today.getFullYear() + "-" + String(today.getMonth() + 1).padStart(2, "0") + "-" + String(today.getDate()).padStart(2, "0");
+  try {
+    const r = await fetch("api/logs/search?level=BLOCKED&limit=10&from=" + ymd, { headers: { "X-CSRF-Token": CSRF } });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { out.innerHTML = '<span class="muted">' + esc(d.error || "Log search unavailable.") + "</span>"; return; }
+    const m = d.matches || [];
+    out.innerHTML = m.length ? m.map((x) =>
+      '<div><span class="src">' + esc(logTypeLabel(x.proxy)) + "</span>" + esc(x.text) + "</div>").join("")
+      : '<span class="muted">Nothing blocked today.</span>';
+  } catch (e) {
+    out.innerHTML = '<span class="muted">Log search unavailable.</span>';
+  }
+}
+
+/* ---------- menu + pages ---------- */
+// Every settings section, list file and tool card is built where it always
+// was (inside #staging) and then moved into the page listed here. A slot is
+// "settings:<ENV_SCHEMA section name>", "list:<list name>", "tool:<card id>"
+// or "block:<element id>". "settings:*" / "tool:*" collect anything no other
+// page claimed, so a section added to ENV_SCHEMA later still shows up (on the
+// Other settings page) instead of silently disappearing.
+const PAGE_GROUPS = [
+  { name: "Overview", pages: [
+    { id: "dashboard", title: "Dashboard", intro: "Is the board reachable, what is being blocked, and does anything need you?", slots: ["block:dash"] },
+  ]},
+  { name: "Firewall policy", pages: [
+    { id: "lists", title: "Allow & block lists", intro: "Whitelisted addresses skip every check. Blocklisted addresses are refused as soon as they connect.",
+      slots: ["list:whitelist", "list:blocklist", "settings:IP Lists"] },
+    { id: "triggers", title: "Auto-block triggers", slots: ["settings:Auto-Block Triggers", "list:triggers"] },
+    { id: "countries", title: "Country blocking", slots: ["settings:Country Blocking", "tool:tools-geoip-card"] },
+    { id: "limits", title: "Limits & rate limiting", slots: ["settings:Connection Limits", "settings:Rate Limiting"] },
+  ]},
+  { name: "Services", pages: [
+    { id: "telnet", title: "Telnet", intro: "The main listener and the BBS it forwards callers to.", slots: ["settings:Network"] },
+    { id: "ssh", title: "SSH", slots: ["settings:SSH", "tool:tools-sshkey-card"] },
+    { id: "listeners", title: "Additional listeners", intro: "More incoming ports, each forwarding to its own backend: a second BBS, a door server, an RLogin or SSH port.",
+      slots: ["block:listeners-block"] },
+    { id: "ftelnet", title: "fTelnet web terminal", slots: ["settings:fTelnet Web Terminal"] },
+    { id: "web", title: "Web redirect", slots: ["settings:Web Redirect"] },
+    { id: "proxy", title: "PROXY Protocol", slots: ["settings:PROXY Protocol"] },
+  ]},
+  { name: "Host firewall", pages: [
+    { id: "ufw", title: "UFW rules", slots: ["tool:tools-ufwcheck-card", "settings:Host Firewall (UFW)", "tool:tools-ufw-card"] },
+  ]},
+  { name: "Monitor", pages: [
+    { id: "stats", title: "System stats", slots: ["block:tab-performance"] },
+    { id: "logs", title: "Logs", slots: ["block:tab-logs"] },
+  ]},
+  { name: "System", pages: [
+    { id: "access", title: "Admin access", intro: "Who can reach this config editor.", slots: ["settings:Config Editor", "list:trustedhosts"] },
+    { id: "api", title: "API & status", slots: ["settings:Management API", "list:apihosts", "list:statushosts"] },
+    { id: "certs", title: "Certificates", slots: ["tool:tools-cert-card"] },
+    { id: "maint", title: "Updates & maintenance", slots: ["tool:tools-update-card", "settings:Logging", "tool:tools-reboot-card"] },
+    { id: "other", title: "Other settings", slots: ["settings:*", "tool:*"] },
+  ]},
+];
+const PAGES = PAGE_GROUPS.flatMap((g) => g.pages.map((p) => Object.assign({ group: g.name }, p)));
+const DEFAULT_PAGE = "dashboard";
+let currentPage = null;
+
+// A section shown as a page panel is always open; its header is a title, not a toggle.
+function pinOpen(details) {
+  details.open = true;
+  const sum = details.querySelector("summary");
+  if (sum && !sum.dataset.pinned) {
+    sum.dataset.pinned = "1";
+    sum.tabIndex = -1;
+    sum.addEventListener("click", (e) => e.preventDefault());
+    sum.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") e.preventDefault(); });
+  }
+}
+
+function slotEl(page, slot) { return $("#page-" + page.id + " [data-slot='" + slot + "']"); }
+
+function buildPages() {
+  const host = $("#pages");
+  for (const p of PAGES) {
+    const sec = el("section", "page hidden");
+    sec.id = "page-" + p.id;
+    sec.setAttribute("aria-labelledby", "h-" + p.id);
+    sec.innerHTML = '<div class="page-head"><h1 id="h-' + p.id + '">' + esc(p.title) + "</h1>" +
+      (p.intro ? "<p>" + esc(p.intro) + "</p>" : "") + "</div>";
+    for (const slot of p.slots) {
+      const d = el("div");
+      d.dataset.slot = slot;
+      sec.appendChild(d);
+    }
+    host.appendChild(sec);
+  }
+  // Static pieces: lists, tool cards, whole blocks.
+  const claimedTools = new Set();
+  for (const p of PAGES) {
+    for (const slot of p.slots) {
+      const [kind, name] = [slot.slice(0, slot.indexOf(":")), slot.slice(slot.indexOf(":") + 1)];
+      const target = slotEl(p, slot);
+      if (kind === "list") {
+        const d = document.querySelector("#staging details[data-list='" + name + "']") ||
+          document.querySelector("#pages details[data-list='" + name + "']");
+        if (d) { target.appendChild(d); pinOpen(d); }
+      } else if (kind === "tool" && name !== "*") {
+        const c = document.getElementById(name);
+        if (c) { target.appendChild(c); claimedTools.add(name); }
+      } else if (kind === "block") {
+        const b = document.getElementById(name);
+        if (b) { target.appendChild(b); b.classList.remove("hidden"); }
+      }
+    }
+  }
+  const restTools = PAGES.find((p) => p.slots.includes("tool:*"));
+  document.querySelectorAll("#staging .tool-card").forEach((c) => {
+    if (!claimedTools.has(c.id)) slotEl(restTools, "tool:*").appendChild(c);
+  });
+  renderNav();
+}
+
+// Called at the end of every renderSettings(): the sections are rebuilt on
+// each load, so they are re-placed each time.
+function placeSettings() {
+  const sections = Array.from(document.querySelectorAll("#settings-sections > details.sec"));
+  if (!$("#pages").children.length) return; // buildPages() not run yet
+  document.querySelectorAll("#pages [data-slot^='settings:']").forEach((s) => { s.innerHTML = ""; });
+  const claimed = new Set();
+  for (const p of PAGES) {
+    for (const slot of p.slots) {
+      if (!slot.startsWith("settings:") || slot === "settings:*") continue;
+      const d = sections.find((x) => x.dataset.section === slot.slice(9));
+      if (d) { slotEl(p, slot).appendChild(d); pinOpen(d); claimed.add(d); }
+    }
+  }
+  const rest = PAGES.find((p) => p.slots.includes("settings:*"));
+  for (const d of sections) {
+    if (!claimed.has(d)) { slotEl(rest, "settings:*").appendChild(d); pinOpen(d); }
+  }
+  renderNav();
+}
+
+// A page with nothing in it (e.g. UFW tools hidden for a Firewall Admin and
+// no settings) is left out of the menu.
+function pageHasContent(p) {
+  const sec = $("#page-" + p.id);
+  return !!sec && Array.from(sec.querySelectorAll("[data-slot]")).some((s) =>
+    Array.from(s.children).some((c) => !c.classList.contains("hidden")));
+}
+
+const NAV_KEY = "bbsfw-nav-collapsed";
+function collapsedGroups() {
+  try { return new Set(JSON.parse(localStorage.getItem(NAV_KEY) || "[]")); } catch (e) { return new Set(); }
+}
+function saveCollapsedGroups(set) {
+  try { localStorage.setItem(NAV_KEY, JSON.stringify(Array.from(set))); } catch (e) { /* per-viewer convenience only */ }
+}
+
+function renderNav() {
+  const nav = $("#nav");
+  const collapsed = collapsedGroups();
+  nav.innerHTML = "";
+  PAGE_GROUPS.forEach((g, gi) => {
+    const pages = g.pages.filter((p) => pageHasContent(p) || p.id === currentPage);
+    if (!pages.length) return;
+    const holdsCurrent = pages.some((p) => p.id === currentPage);
+    const open = holdsCurrent || !collapsed.has(g.name);
+    const wrap = el("div", "nav-group");
+    const head = el("button", "nav-group-head", '<span class="chev" aria-hidden="true">&#9656;</span>' + esc(g.name));
+    head.type = "button";
+    head.setAttribute("aria-expanded", open ? "true" : "false");
+    head.setAttribute("aria-controls", "nav-g" + gi);
+    const items = el("div", "nav-group-items");
+    items.id = "nav-g" + gi;
+    items.hidden = !open;
+    for (const p of pages) {
+      const a = el("a", "nav-link", esc(p.title));
+      a.href = "#" + p.id;
+      a.dataset.page = p.id;
+      if (p.id === currentPage) a.setAttribute("aria-current", "page");
+      if (DIRTY_PAGES.has(p.id)) { a.classList.add("dirty"); a.title = "Unsaved changes on this page"; }
+      items.appendChild(a);
+    }
+    head.addEventListener("click", () => {
+      const nowOpen = head.getAttribute("aria-expanded") !== "true";
+      head.setAttribute("aria-expanded", nowOpen ? "true" : "false");
+      items.hidden = !nowOpen;
+      const set = collapsedGroups();
+      if (nowOpen) set.delete(g.name); else set.add(g.name);
+      saveCollapsedGroups(set);
+    });
+    wrap.appendChild(head);
+    wrap.appendChild(items);
+    nav.appendChild(wrap);
   });
 }
+
+function showPage(id) {
+  const p = PAGES.find((x) => x.id === id) || PAGES.find((x) => x.id === DEFAULT_PAGE);
+  currentPage = p.id;
+  for (const x of PAGES) $("#page-" + x.id).classList.toggle("hidden", x.id !== p.id);
+  $("#crumbs").innerHTML = esc(p.group) + " &rsaquo; <b>" + esc(p.title) + "</b>";
+  document.title = p.title + " - BBSFirewall";
+  renderNav();
+  document.body.classList.remove("nav-open");
+  $("#nav-toggle").setAttribute("aria-expanded", "false");
+  perfLoop(p.id === "stats" && $("#perf-auto").checked);
+  dashLoop(p.id === "dashboard");
+  if (p.id === "logs") refreshLogs();
+  if (p.id === "ufw" && DATA && (DATA.status || {}).role === "master_admin") runFwCheck();
+  // Don't keep polling a followed log file from another page.
+  else if ($("#logs-view-follow").checked) { $("#logs-view-follow").checked = false; stopFollow(); }
+  window.scrollTo(0, 0);
+}
+
+// Old tab names, for code that still asks for a tab.
+const TAB_TO_PAGE = { settings: "telnet", lists: "lists", tools: "maint", performance: "stats", logs: "logs" };
+function activateTab(name) { showPage(TAB_TO_PAGE[name] || name); }
+
+document.addEventListener("click", (e) => {
+  const a = e.target.closest && e.target.closest("a[data-page]");
+  if (!a) return;
+  e.preventDefault();
+  showPage(a.dataset.page);
+  try { history.replaceState(null, "", "#" + a.dataset.page); } catch (err) { /* ignore */ }
+});
+window.addEventListener("hashchange", () => showPage(location.hash.slice(1)));
+$("#nav-toggle").addEventListener("click", () => {
+  const open = !document.body.classList.contains("nav-open");
+  document.body.classList.toggle("nav-open", open);
+  $("#nav-toggle").setAttribute("aria-expanded", open ? "true" : "false");
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && document.body.classList.contains("nav-open")) {
+    document.body.classList.remove("nav-open");
+    $("#nav-toggle").setAttribute("aria-expanded", "false");
+  }
+});
+
+/* Brand logo: click / Enter / Space goes to the first page. */
+const brandHome = $("#brand-home");
+if (brandHome) {
+  brandHome.addEventListener("click", () => showPage(DEFAULT_PAGE));
+  brandHome.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); showPage(DEFAULT_PAGE); }
+  });
+}
+
+buildPages();
+showPage(location.hash.slice(1));
 
 /* ---------- light/dark theme toggle ---------- */
 // THEME_INIT_JS (in <head>, runs before paint) already set data-theme from a
@@ -2418,11 +3469,14 @@ $("#btn-save").addEventListener("click", async () => {
   $("#btn-save").disabled = false;
   if (r.ok && r.data && r.data.ok) {
     // Lists apply as soon as they are saved; only settings (.env) need a restart.
+    const lmsg = r.data.listenersApplied ? " Additional listeners updated."
+      : r.data.listenersChanged ? " The additional listeners change with the restart." : "";
     notice("ok", r.data.envChanged === false
-      ? "Saved. List changes are already in effect - no restart needed."
+      ? "Saved. List changes are already in effect - no restart needed." + lmsg
       : "Saved." + (r.data.backup ? " Backup: " + r.data.backup + "." : "") +
-        " Restart the firewall to apply the settings changes.");
+        " Restart the firewall to apply the settings changes." + lmsg);
     await load();
+    if (r.data.listenersApplied) setTimeout(refreshListenerStatus, 2500);
   } else {
     const d = r.data || {};
     notice("err", d.error || (d.errors || []).join("\\n") || ("Save failed (HTTP " + r.status + ")"));
@@ -2437,18 +3491,11 @@ $("#btn-sshkey").addEventListener("click", () => runTool(null, "#sshkey-out", "a
 }));
 $("#btn-cert-editor").addEventListener("click", () => runTool(null, "#cert-out", "api/cert", { target: "editor" }));
 $("#btn-cert-redirect").addEventListener("click", () => runTool(null, "#cert-out", "api/cert", { target: "redirect" }));
+$("#btn-cert-ftelnet").addEventListener("click", () => runTool(null, "#cert-out", "api/cert", { target: "ftelnet" }));
 
 $("#perf-refresh").addEventListener("click", refreshPerf);
 $("#perf-auto").addEventListener("change", (e) => perfLoop(e.target.checked));
 
-$("#settings-expand-all").addEventListener("click", () => {
-  for (const sec of DATA.sections) OPEN_SECTIONS.add(sec.name);
-  $("#tab-settings").querySelectorAll("details.sec").forEach((d) => (d.open = true));
-});
-$("#settings-collapse-all").addEventListener("click", () => {
-  OPEN_SECTIONS.clear();
-  $("#tab-settings").querySelectorAll("details.sec").forEach((d) => (d.open = false));
-});
 
 $("#logs-refresh").addEventListener("click", refreshLogs);
 // Attachment response: downloads without leaving the page (see downloadLogFile).

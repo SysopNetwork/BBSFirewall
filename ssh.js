@@ -16,6 +16,7 @@ const { getGeoIP } = require('./geoip');
 const { detectFromSSHEnvironment, detectFromTerminalType, getBackendPortForEncoding } = require('./encoding-detector');
 const { buildHeader: buildProxyHeader } = require('./proxy-protocol');
 const { createTelnetClient } = require('./telnet-filter');
+const backendGuard = require('./backend-guard');
 
 const log = logger.getLogger('ssh');
 
@@ -77,7 +78,9 @@ function dropSocket(socket) {
 // the idle timeout were all skipped, and such sockets stayed open forever.
 // The returned net.Server owns the port; accepted sockets are handed to ssh2
 // with injectSocket().
-function createSSHServer(config, tracker) {
+// `opts.admit(socket)` (additional listeners, listener-manager.js) runs first
+// and may refuse the socket - that listener's own cap.
+function createSSHServer(config, tracker, opts = {}) {
   if (config.sshMode !== 'terminate') {
     return null;
   }
@@ -88,6 +91,8 @@ function createSSHServer(config, tracker) {
   } catch (err) {
     log.error(`Failed to read SSH host key from ${config.sshHostKey}: ${err.message}`);
     log.error('Generate a host key with: ssh-keygen -t rsa -b 4096 -f ssh_host_key -N "" -m PEM');
+    // An additional listener must never take the whole firewall down.
+    if (opts.admit) return null;
     process.exit(1);
   }
 
@@ -262,7 +267,7 @@ function createSSHServer(config, tracker) {
             };
             backendSocket.once('close', clearConnectTimer);
 
-            backendSocket.connect(actualBackendPort, config.backendHost, () => {
+            backendGuard.connectSocket(backendSocket, config, config.backendHost, actualBackendPort, () => {
               clearConnectTimer();
               log.connection(`SSH client ${clientIP} connected to backend ${config.backendHost}:${actualBackendPort}`);
               backendSocket.setNoDelay(true);
@@ -350,7 +355,8 @@ function createSSHServer(config, tracker) {
             });
 
             backendSocket.on('error', (err) => {
-              log.error(`Backend error for SSH client ${clientIP}: ${err.message}`);
+              if (err.code === 'EBACKENDBLOCKED') log.blocked(`SSH client ${clientIP}: ${err.message}`);
+              else log.error(`Backend error for SSH client ${clientIP}: ${err.message}`);
               stream.end();
             });
 
@@ -400,6 +406,11 @@ function createSSHServer(config, tracker) {
   const server = net.createServer((socket) => {
     const clientIP   = socket.remoteAddress;
     const clientPort = socket.remotePort || 0;
+
+    if (opts.admit && !opts.admit(socket)) {
+      dropSocket(socket);
+      return;
+    }
 
     if (!clientIP) {
       log.blocked('SSH connection rejected: unable to determine client IP');

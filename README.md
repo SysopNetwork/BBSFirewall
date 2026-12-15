@@ -22,6 +22,8 @@ By **[Sysop Network](https://github.com/SysopNetwork)** — https://github.com/S
 | | Feature | Description |
 |---|---|---|
 | 🔀 | **TCP Proxy** | Forwards telnet connections to a backend BBS server |
+| 🚪 | **Additional Listeners** | More incoming ports, each forwarding to its own backend (telnet, RLogin, SSH passthrough or SSH terminate), managed from the editor and applied without a restart |
+| 🖥️ | **fTelnet Web Terminal** | Optional WebSocket proxy for the [fTelnet](https://github.com/rickparrish/fTelnet) browser client — a drop-in for fTelnetProxy, with every firewall check applied and never an open relay |
 | 🔒 | **SSH** | Encrypted SSH access — answered by the firewall and proxied to the telnet backend, or passed through to a backend with its own SSH server |
 | 🌐 | **HTTPS Redirect** | Redirects both HTTP (port 80) and HTTPS (port 443) to a configured URL |
 | 🔑 | **Let's Encrypt** | Built-in cert setup script with auto-renewal, no downtime required |
@@ -47,21 +49,55 @@ By **[Sysop Network](https://github.com/SysopNetwork)** — https://github.com/S
 
 ## 🚀 Installation
 
-### Requirements
+### One-line install (Ubuntu / Debian)
 
-- Node.js 14 or higher
+```bash
+curl -fsSL https://github.com/SysopNetwork/BBSFirewall/releases/latest/download/install.sh -o install.sh
+less install.sh          # it runs as root, so read it first
+sudo bash install.sh
+```
+
+This downloads the installer from the latest release, where it is covered by the release signature. To check it before running it, see [Verifying a download](#verifying-a-download).
+
+The installer:
+- installs Node.js 26 LTS from nodejs.org (checksum-checked) unless Node 22 or newer is already there (an older Node, such as Ubuntu 24.04's 18, is left in place)
+- downloads the latest release and **verifies it before anything is unpacked**: the Sysop Network release-key signature, the tarball checksum, and every file against the signed file list
+- installs the pinned dependencies (`npm ci`)
+- asks the setup questions (ports, your BBS, SSH, the editor and who may open it)
+- creates the first admin account and a self-signed editor certificate
+- starts BBSFirewall with pm2 and makes it start on boot
+- sets up rotation for pm2's log files (`/etc/logrotate.d/bbsfirewall`)
+
+It never turns on or changes ufw. Use the **Firewall check** in the editor for that. It also refuses to install over an existing install; use `node update.js` there.
+
+To set it up without questions, use the **[install command builder](https://sysopnetwork.github.io/BBSFirewall/)** (the same page is `installer/index.html` in this repository, if you would rather open it locally). Fill in the form and it builds the command, with your answers passed as `BBSFW_*` variables and `--yes`. Only the admin password is asked on the server. Other options: `--version vX.Y.Z`, `--dir PATH` (default `/BBSFirewall`) and `--no-start`. For an offline install, `BBSFW_RELEASE_DIR=/path/to/release-files` installs from a folder holding the four release files. They are verified the same way.
+
+### Requirements (manual install)
+
+- Node.js 22 or newer recommended (26 LTS preferred). It still runs on 18 and 20, but those no longer get security fixes
 - Root or `CAP_NET_BIND_SERVICE` to bind ports below 1024 (23, 80, 443)
-- Linux recommended for production; runs anywhere Node.js runs
+- Linux (Ubuntu or Debian) recommended for production. It also runs on Windows, with a manual install (see below)
 
-### Quick start
+### Windows
+
+`install.sh` is for Ubuntu and Debian only. On Windows, install by hand with the **Quick start (manual)** steps below. Things that work differently:
+
+- **Starting on boot:** pm2's `pm2 startup` does not support Windows. Run BBSFirewall as a Windows service instead, with a service wrapper (NSSM, for example).
+- **Certificates and SSH host key:** the `setup-*.sh` helper scripts are for Linux. Point `CONFIG_EDITOR_CERT_PATH`/`CONFIG_EDITOR_KEY_PATH` (and the HTTPS/fTelnet cert settings, if used) at certificate files you already have, and make the SSH host key with `ssh-keygen` (included with Windows' OpenSSH client).
+- **Not available:** everything in **Host Firewall (UFW)**, including the Firewall check, kernel block push and the kernel rate limit. Leave `UFW_ENABLED` off and use Windows Defender Firewall to open only the ports you need. Make sure callers cannot reach your BBS's own telnet/SSH ports directly, or they can go around the firewall.
+- **Everything else works the same:** the whitelist, blocklist, rate limits, connection caps, country blocking, auto-block triggers, SSH, fTelnet, additional listeners, logging and the web config editor.
+
+Ports below 1024 need no special rights on Windows. Running the BBS and BBSFirewall on the same Windows machine is fine: point `BACKEND_HOST` at `127.0.0.1` and move the BBS's telnet port off 23.
+
+### Quick start (manual)
 
 ```bash
 # 1. Clone the repo
 git clone https://github.com/SysopNetwork/BBSFirewall.git
 cd BBSFirewall
 
-# 2. Install dependencies
-npm install
+# 2. Install the pinned dependencies (exactly the versions in package-lock.json)
+npm ci --omit=dev
 
 # 3. Create your config
 cp .env.example .env
@@ -91,6 +127,12 @@ pm2 logs bbsfirewall            # tail logs
 pm2 list                        # status
 ```
 
+pm2 keeps everything BBSFirewall prints in `/root/.pm2/logs` and never trims it. Run this once so the system's logrotate rotates those files (weekly or past 50 MB, four compressed copies, no restart). The one-line installer already does it.
+
+```bash
+sudo bash setup-logrotate.sh
+```
+
 ---
 
 ## 🔄 Updating
@@ -101,23 +143,50 @@ node update.js             # check, confirm, download, apply, then offer to rest
 node update.js --yes       # skip the "apply this update?" confirmation (still asks about restart)
 node update.js --rollback  # list backups made by previous updates
 node update.js --rollback pre-update-1.3.7-2026-09-22T12-00-00-000Z   # restore one
+node update.js --verify    # check the installed files against the release's signed file list
 ```
 
-Every update backs up the current install first, downloads the tagged GitHub release,
-overlays it, reinstalls dependencies, and re-validates your `.env` before restarting —
+Every update downloads the tagged GitHub release and, from v2.0.0 on, **verifies it before touching anything**: the release key's signature, the tarball's checksum, and every file against the signed file list (see [Verifying a download](#verifying-a-download)). A release that fails any check is refused, and nothing changes. Only then does it back up the current install, overlay the release, install the pinned dependencies (`npm ci`), and re-validate your `.env` before restarting —
 if anything in that chain fails, it automatically restores the pre-update backup so the
 old version keeps running instead of a broken one. Your `.env` and list files (whitelist,
 blocklist, trusted hosts, triggers) are never touched by an update.
 
-The same thing is available from the web editor's **Tools** tab (an "Update now" button
+The same thing is available from the web editor's **System › Updates & maintenance** page (an "Update now" button
 next to GeoIP/SSH key/certs), and over the [Management API](API.md)
 (`GET /api/update/check`, `POST /api/update/apply`, `POST /api/update/rollback`).
 
 Self-update is **Linux-only** (it shells out to `tar` and `pm2`) — on another OS, or a
 host missing `tar`, the check still works so you can see whether an update exists, but
 applying one is refused; update that install manually (`git pull` or re-download +
-`npm install`) instead. It also never runs on a schedule — always an explicit command or
+`npm ci --omit=dev`) instead. It also never runs on a schedule — always an explicit command or
 button click.
+
+Releases from before v2.0.0 were not signed. The updater installs one of those only when
+asked for it by tag over the Management API with `allowUnverified: true`, and it says the
+release was not verified. Any newer release without a valid signature is always refused.
+
+### Verifying a download
+
+From v2.0.0 on, every release carries five files: `BBSFirewall-<tag>.tar.gz`, `FILES.sha256` (the hash of every file in it), `install.sh` (the installer, the same file as in the tarball), `SHA256SUMS` (the hashes of those three), and `SHA256SUMS.sig`, a signature over `SHA256SUMS` made with the Sysop Network release key. The self-updater checks all of this before it changes anything. To check a download by hand on Linux (OpenSSL 3):
+
+```bash
+TAG=v2.0.0
+BASE=https://github.com/SysopNetwork/BBSFirewall/releases/download/$TAG
+for f in BBSFirewall-$TAG.tar.gz FILES.sha256 install.sh SHA256SUMS SHA256SUMS.sig; do curl -fsSLO "$BASE/$f"; done
+
+sha256sum -c SHA256SUMS            # the tarball, the file list and the installer are intact
+
+# The signature. The public keys are in release-keys.js (and in SECURITY.md):
+# save the primary key's PEM block as release-primary.pem.
+cut -d' ' -f2 SHA256SUMS.sig | base64 -d > SHA256SUMS.sig.bin
+openssl pkeyutl -verify -pubin -inkey release-primary.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig.bin
+
+# Independent of our key: GitHub's record of which workflow built the tarball (gh CLI).
+gh attestation verify BBSFirewall-$TAG.tar.gz -R SysopNetwork/BBSFirewall
+```
+
+Then install the pinned dependencies with `npm ci --omit=dev`, which installs exactly the versions in `package-lock.json`. Once it is installed, `node update.js --verify` (or **Verify installed files** on the Updates card) checks every file against the signed list again at any time.
+
 
 ---
 
@@ -136,6 +205,8 @@ All settings live in `.env`. Copy `.env.example` to get started — every option
 <tr><td><code>LISTEN_PORT</code></td><td>Port to listen on for incoming telnet connections</td><td><code>23</code></td></tr>
 <tr><td><code>BACKEND_HOST</code></td><td>Backend BBS server hostname or IP</td><td><code>127.0.0.1</code></td></tr>
 <tr><td><code>BACKEND_PORT</code></td><td>Backend BBS server port</td><td><code>23</code></td></tr>
+<tr><td><code>BACKEND_BLOCK_METADATA</code></td><td>Refuse any backend that is a link-local address or a cloud metadata endpoint (<code>169.254.169.254</code> and others), checked on the resolved address at connect time. Applies to every backend: telnet, SSH, fTelnet and additional listeners. Global Admin only.</td><td><code>true</code></td></tr>
+<tr><td><code>BACKEND_BLOCKED_ADDRESSES</code></td><td>More IPs or CIDR ranges no backend may use, comma-separated. Global Admin only.</td><td><em>(empty)</em></td></tr>
 <tr><td><code>ENCODING_DETECTION</code></td><td>Enable automatic UTF-8/CP437 encoding detection</td><td><code>false</code></td></tr>
 <tr><td><code>BACKEND_PORT_CP437</code></td><td>Backend port for CP437 (DOS/ANSI) clients</td><td><code>2323</code></td></tr>
 <tr><td><code>BACKEND_PORT_UTF8</code></td><td>Backend port for UTF-8 (Unicode) clients</td><td><code>2423</code></td></tr>
@@ -191,11 +262,12 @@ All settings live in `.env`. Copy `.env.example` to get started — every option
 <tr><td><code>MAX_CONNECTIONS_PER_WINDOW</code></td><td>Max connection attempts per IP per time window</td><td><code>10</code></td></tr>
 <tr><td><code>RATE_LIMIT_WINDOW_MS</code></td><td>Time window in milliseconds</td><td><code>60000</code></td></tr>
 <tr><td><code>RATE_LIMIT_BLOCK_DURATION_MS</code></td><td>Temporary block duration in milliseconds</td><td><code>300000</code></td></tr>
+<tr><td><code>RATE_LIMIT_IPV6_PREFIX</code></td><td>IPv6 callers are counted per network of this size, for the rate limit and <code>MAX_CONNECTIONS_PER_IP</code> (128 = per address)</td><td><code>64</code></td></tr>
 </table>
 
 ### 🎯 Auto-Block Triggers
 
-Scan the first bytes a telnet/SSH caller sends for known bot / scanner / exploit strings and blacklist the source IP on a match. Patterns are read from a list file — plain text is a case-insensitive substring, `/regex/flags` is a JS regex, and `\xNN \r \n \t \0` escapes work in plain patterns (for TLS/binary probes). Also applies to SSH shell input and remote commands in terminate mode. Whitelisted IPs are exempt. Copy `triggers.txt.example` to `triggers.txt` to start.
+Scan the first bytes a telnet/SSH caller sends for known bot / scanner / exploit strings and blacklist the source IP on a match. Patterns are read from a list file — plain text is a case-insensitive substring, `/regex/flags` is a JS regex (a match must fit within about 1KB of input; `^` means the start of the connection), and `\xNN \r \n \t \0` escapes work in plain patterns (for TLS/binary probes). Also applies to SSH shell input and remote commands in terminate mode. Whitelisted IPs are exempt. Copy `triggers.txt.example` to `triggers.txt` to start.
 
 <table>
 <tr>
@@ -265,6 +337,7 @@ Scan the first bytes a telnet/SSH caller sends for known bot / scanner / exploit
 <tr><td><code>CONFIG_EDITOR_SESSION_TIMEOUT_MS</code></td><td>Idle session timeout (min 60000)</td><td><code>1800000</code></td></tr>
 <tr><td><code>CONFIG_EDITOR_PM2_APP</code></td><td>pm2 process name the Restart button acts on</td><td><code>bbsfirewall</code></td></tr>
 <tr><td><code>CONFIG_EDITOR_HTTP_REDIRECT_ENABLED</code></td><td>Answer plain-HTTP requests on the editor's own port with a 301 to <code>https://</code> (same port, no extra listener)</td><td><code>true</code></td></tr>
+<tr><td><code>CONFIG_EDITOR_HSTS</code></td><td>Send HSTS (180 days, this hostname only). Only with a real certificate: browsers then refuse to click past a certificate warning, so an expired certificate locks them out until renewed. Ignored when reached by IP</td><td><code>false</code></td></tr>
 </table>
 
 ### 🔌 Management API
@@ -295,7 +368,7 @@ Scan the first bytes a telnet/SSH caller sends for known bot / scanner / exploit
 <tr><td><code>LOG_RETENTION_DAYS</code></td><td>Delete log files older than this (1–3650)</td><td><code>30</code></td></tr>
 </table>
 
-Each service can override the file level or switch its file off: <code>TELNET_</code>, <code>SSH_</code>, <code>SSH_PASSTHROUGH_</code>, <code>WEB_</code> and <code>CONFIG_EDITOR_</code> + <code>LOG_LEVEL</code> / <code>LOG_ENABLED</code>. See <code>.env.example</code>.
+Each service can override the file level or switch its file off: <code>TELNET_</code>, <code>SSH_</code>, <code>SSH_PASSTHROUGH_</code>, <code>FTELNET_</code>, <code>WEB_</code> and <code>CONFIG_EDITOR_</code> + <code>LOG_LEVEL</code> / <code>LOG_ENABLED</code>. See <code>.env.example</code>.
 
 ### 🔒 SSH Server
 
@@ -316,6 +389,23 @@ Each service can override the file level or switch its file off: <code>TELNET_</
 
 `SSH_ENABLED=true` from older versions still works and means `SSH_MODE=terminate`.
 
+### 🖥️ fTelnet Web Terminal
+
+<table>
+<tr>
+<th width="270">Variable</th>
+<th>Description</th>
+<th width="170">Default</th>
+</tr>
+<tr><td><code>FTELNET_ENABLED</code></td><td>Run the WebSocket proxy for the fTelnet web terminal</td><td><code>false</code></td></tr>
+<tr><td><code>FTELNET_LISTEN_PORT</code></td><td>One port for both <code>ws://</code> and <code>wss://</code></td><td><code>723</code></td></tr>
+<tr><td><code>FTELNET_CERT_DOMAIN</code> / <code>FTELNET_CERT_EMAIL</code></td><td>Hostname (and optional contact email) for the proxy's own Let's Encrypt certificate, issued from <strong>System › Certificates</strong> or <code>bash setup-certs.sh &lt;host&gt; --ftelnet</code></td><td><em>(empty)</em></td></tr>
+<tr><td><code>FTELNET_CERT_PATH</code> / <code>FTELNET_KEY_PATH</code></td><td>Override for the <code>wss://</code> certificate. Empty = its own certificate in <code>certs/ftelnet/</code> once issued, otherwise the web redirect's. Checked about once a minute, so issuing or renewing needs no restart.</td><td><em>(empty)</em></td></tr>
+<tr><td><code>FTELNET_ALLOWED_ORIGINS</code></td><td>Comma-separated web sites allowed to use the proxy, e.g. <code>https://www.mybbs.com</code>. Empty = any site.</td><td><em>(empty)</em></td></tr>
+<tr><td><code>FTELNET_RLOGIN_PORT</code></td><td>The BBS's RLogin port on <code>BACKEND_HOST</code>, for fTelnet's rlogin connection type. Empty = RLogin refused.</td><td><em>(empty)</em></td></tr>
+<tr><td><code>FTELNET_RLOGIN_PROXY_PROTOCOL</code></td><td>Send a PROXY header to the RLogin port — only if it understands it</td><td><code>false</code></td></tr>
+</table>
+
 ### 🧱 Host Firewall (UFW)
 
 <table>
@@ -324,12 +414,91 @@ Each service can override the file level or switch its file off: <code>TELNET_</
 <th>Description</th>
 <th width="170">Default</th>
 </tr>
-<tr><td><code>UFW_ENABLED</code></td><td>Let BBSFirewall manage its own tagged ufw rules (Preview / Apply in the Tools tab). Needs ufw installed and already turned on.</td><td><code>false</code></td></tr>
+<tr><td><code>UFW_ENABLED</code></td><td>Let BBSFirewall manage its own tagged ufw rules (Preview / Apply on the Host firewall › UFW rules page). Needs ufw installed and already turned on.</td><td><code>false</code></td></tr>
 <tr><td><code>HOST_ADMIN_SSH_PORT</code></td><td>The port <em>you</em> log in to the server on (not the BBS's SSH port). Required with <code>UFW_ENABLED</code>.</td><td><em>(empty)</em></td></tr>
 <tr><td><code>UFW_AUTO_APPLY</code></td><td>Apply rule changes automatically at startup and after each Save, instead of Preview + Apply</td><td><code>false</code></td></tr>
 <tr><td><code>UFW_PUSH_BLOCKS</code></td><td>Copy blocklist entries and trigger auto-blocks into ufw as kernel <code>deny</code> rules</td><td><code>false</code></td></tr>
 <tr><td><code>UFW_BLOCK_MAX_RULES</code></td><td>Most block rules to push (1–10000)</td><td><code>1000</code></td></tr>
+<tr><td><code>UFW_RATE_LIMIT_ENABLED</code></td><td>Kernel connection-rate limit on the BBS ports (see below)</td><td><code>false</code></td></tr>
+<tr><td><code>UFW_RATE_LIMIT_PER_MINUTE</code></td><td>New connections a minute allowed from one address (1–10000)</td><td><code>12</code></td></tr>
+<tr><td><code>UFW_RATE_LIMIT_BURST</code></td><td>Connections in quick succession allowed before the rate applies (1–10000)</td><td><code>6</code></td></tr>
+<tr><td><code>UFW_RATE_LIMIT_PORTS</code></td><td>Ports to limit; empty = telnet, SSH, fTelnet and additional listeners. Never the admin SSH or editor port.</td><td><em>(empty)</em></td></tr>
+<tr><td><code>UFW_RATE_LIMIT_IPV6_PREFIX</code></td><td>IPv6 addresses are counted per network of this size (32–128)</td><td><code>64</code></td></tr>
+<tr><td><code>FIREWALL_CHECK_KERNEL</code></td><td>Include kernel network settings in the Firewall check (read-only)</td><td><code>true</code></td></tr>
 </table>
+
+---
+
+## 🖥️ fTelnet Web Terminal
+
+[fTelnet](https://github.com/rickparrish/fTelnet) is an HTML5 telnet/RLogin client you can embed in your BBS's web site. A browser cannot open a telnet connection itself, so fTelnet connects over a WebSocket to a proxy, which makes the real connection. That proxy is usually [fTelnetProxy](https://github.com/rickparrish/fTelnetProxy). With `FTELNET_ENABLED=true`, BBSFirewall does the same job and speaks the same protocol, so the fTelnet embed works unchanged.
+
+Telnet connections from fTelnet go to the same BBS as regular telnet callers, `BACKEND_HOST`:`BACKEND_PORT` (with `PROXY_PROTOCOL_ENABLED` applied the same way), so they need no settings of their own. Only RLogin has its own setting, `FTELNET_RLOGIN_PORT`, because it is a different port on the BBS.
+
+Differences from running a separate fTelnetProxy:
+
+- **Same checks as telnet.** Web terminal callers go through the whitelist, blocklist, rate limit, per-IP and global connection caps, country blocking and auto-block triggers. They are checked when the TCP connection arrives, before any TLS or HTTP work.
+- **Not an open relay.** fTelnet asks for a host and port. The host is ignored. The port only chooses where to connect, from a fixed set: telnet on `BACKEND_HOST` (`LISTEN_PORT` or `BACKEND_PORT`), RLogin on `BACKEND_HOST` (`FTELNET_RLOGIN_PORT`), or a telnet or RLogin [additional listener](#-additional-listeners) (its port, or its backend port). Any other port is refused.
+- **The BBS sees the real IP.** Telnet connections send a PROXY header when `PROXY_PROTOCOL_ENABLED=true`, just like the telnet proxy.
+- **One port for `ws://` and `wss://`.** A web page served over `https://` can only use `wss://`, so you need a certificate for the hostname in `ProxyHostname`. If the web redirect's certificate already covers it, nothing more is needed. Otherwise set `FTELNET_CERT_DOMAIN` and click **Issue cert for fTelnet** on **System › Certificates**. The proxy switches to it within a minute, and renewals don't restart anything.
+
+### Setup
+
+```ini
+FTELNET_ENABLED=true
+FTELNET_LISTEN_PORT=723
+FTELNET_ALLOWED_ORIGINS=https://www.mybbs.com
+```
+
+Then, in your fTelnet embed options:
+
+| fTelnet option | Value |
+|---|---|
+| `Hostname` | your BBS's hostname (only shown to the caller; the proxy always connects to `BACKEND_HOST`) |
+| `Port` | your telnet port (`LISTEN_PORT`), `FTELNET_RLOGIN_PORT` for RLogin, or the port of a telnet/RLogin additional listener |
+| `ConnectionType` | `telnet` or `rlogin` |
+| `ProxyHostname` | this server's public hostname (must match the certificate) |
+| `ProxyPort` and `ProxyPortSecure` | both set to `FTELNET_LISTEN_PORT` |
+
+With `UFW_ENABLED=true`, the port is opened to Anywhere like the other public listeners. Connections are logged under `logs/ftelnet/`.
+
+---
+
+## 🚪 Additional Listeners
+
+Beyond the main telnet, SSH and fTelnet ports, BBSFirewall can open more incoming ports, each forwarding to its own backend. Use them for a second BBS, a door server, an RLogin port or another SSH port. Manage them on **Services › Additional listeners** in the config editor. Each row has:
+
+| Field | Meaning |
+|---|---|
+| On | Off keeps the row but closes the port |
+| Name | Shown in logs and on the Dashboard |
+| Type | `Telnet`, `RLogin` or `SSH passthrough` forward the bytes as they are. `SSH terminate` answers SSH itself, the same way as `SSH_MODE=terminate`, using the main `SSH_HOST_KEY`, and connects the shell to the backend over telnet |
+| Port | The incoming port |
+| Backend host / port | Where callers on this port are sent |
+| PROXY | Send a PROXY Protocol v1 header first, so the backend sees the caller's real IP |
+| Max | Most callers at once on this port. `0` means only the global `MAX_CONNECTIONS` |
+
+How they behave:
+
+- **Same checks everywhere, counted per IP.** Every caller goes through the whitelist, blocklist, rate limit, per-IP cap and country blocking. Telnet and RLogin callers also go through the auto-block triggers. Counters are per caller IP across **all** ports, so spreading connections over several ports does not get round a cap. Every listener also counts toward the global `MAX_CONNECTIONS`.
+- **No restart.** Save applies the change straight away. A row whose type and port stay the same keeps its port open and sends the next caller to the new backend. A changed or removed port is closed, and callers already connected through it stay connected. If the same Save also changes `.env` settings, the listeners change at the restart, together with those settings.
+- **Checked on Save.** A port that clashes with any other port the firewall opens (or with `HOST_ADMIN_SSH_PORT`) is refused. So is a backend that points back at the firewall itself.
+- **fTelnet.** A telnet or RLogin listener can be reached from the fTelnet web terminal. Put the listener's port, or its backend port, in the embed's `Port`.
+- **UFW.** With `UFW_ENABLED=true`, listener ports are opened to Anywhere like the other public ports.
+- **Monitoring.** The Dashboard shows each listener. `GET /status` lists them in `extraListeners`.
+
+The list is stored in `listeners.json` in the app folder (gitignored, chmod 600, backed up into `ENVBACKUPS/` on every change). You can also edit it by hand, followed by a restart:
+
+```json
+{
+  "listeners": [
+    { "id": "doors", "name": "Door games", "enabled": true, "type": "telnet", "port": 2323,
+      "backendHost": "127.0.0.1", "backendPort": 2324, "proxyProtocol": false, "maxConnections": 0 }
+  ]
+}
+```
+
+A malformed file stops the firewall at startup with a clear error, the same as a bad `.env` value. At most 32 listeners are supported.
 
 ---
 
@@ -344,7 +513,7 @@ Every caller goes through the same checks as telnet (blocklist, rate limit, conn
 
 ### Terminate mode setup
 
-Generate an SSH host key (only needed once — or use the **Tools** tab):
+Generate an SSH host key (only needed once — or use the **Services › SSH** page):
 
 ```bash
 ssh-keygen -t rsa -b 4096 -f ssh_host_key -N "" -m PEM
@@ -398,10 +567,25 @@ On Linux, BBSFirewall can manage the host's own ufw rules, adding a kernel-level
    ufw enable
    ```
 
-2. Set `UFW_ENABLED=true` and `HOST_ADMIN_SSH_PORT`, restart, and open **Tools → Host firewall (UFW)**. **Preview** shows what would change; **Apply** makes it so. The BBS ports are opened to everyone, while the config editor and your admin SSH port are limited to Trusted Hosts. Apply refuses any change that would leave your admin SSH port without an allow rule. BBSFirewall only touches rules it tagged (`bbsfw`); your own rules are left alone.
+2. Set `UFW_ENABLED=true` and `HOST_ADMIN_SSH_PORT`, restart, and open **Host firewall › UFW rules**. **Preview** shows what would change; **Apply** makes it so. The BBS ports are opened to everyone, while the config editor and your admin SSH port are limited to Trusted Hosts. Apply refuses any change that would leave your admin SSH port without an allow rule. BBSFirewall only touches rules it tagged (`bbsfw`); your own rules are left alone.
 
-   With `UFW_AUTO_APPLY=true` the same changes are made automatically at startup and after each Save, so adding or removing a Trusted Host updates the rules right away. It is stricter than a manual Apply: if it can't tell which ports sshd listens on, or the change would remove more than half of the rules, it changes nothing and the Tools tab asks you to Preview and Apply yourself.
+   With `UFW_AUTO_APPLY=true` the same changes are made automatically at startup and after each Save, so adding or removing a Trusted Host updates the rules right away. It is stricter than a manual Apply: if it can't tell which ports sshd listens on, or the change would remove more than half of the rules, it changes nothing and the UFW rules page asks you to Preview and Apply yourself.
 3. Optionally set `UFW_PUSH_BLOCKS=true` to copy blocklist entries and trigger auto-blocks into ufw as `deny` rules (tagged `bbsfw-auto`). Anything overlapping Trusted Hosts, the Whitelist or localhost is never pushed, and pushing is refused while Trusted Hosts is empty. Turning it off leaves the rules in place; remove them with **Remove pushed rules** in the same card.
+4. Optionally set `UFW_RATE_LIMIT_ENABLED=true` for a **kernel connection-rate limit** on the BBS ports. An address that opens new connections faster than `UFW_RATE_LIMIT_PER_MINUTE` (after a burst of `UFW_RATE_LIMIT_BURST`) has the extra ones dropped by the kernel, before BBSFirewall sees them. That stops port scanners and connection floods at the cheapest point, while BBSFirewall's own rate limit still applies to whatever gets through. Connections already open are never affected. The Whitelist and Trusted Hosts are exempt, and the admin SSH and editor ports are never limited. BBSFirewall writes a marked block into ufw's own custom-rules files (`/etc/ufw/before.rules` and `before6.rules`, backed up first) and reloads ufw, so the limit survives reboots. If the reload fails, the old files are put back. Turning it off removes the block. The UFW rules page shows the limit and how many attempts it has dropped.
+
+### Firewall check
+
+The **Firewall check** at the top of **Host firewall › UFW rules** (Global Admin only) is a read-only look at the host's ufw setup. It runs when you open the page, and any problem it finds also shows on the Dashboard. It checks:
+
+- ufw is installed and enabled
+- incoming traffic is denied by default (and forwarded traffic, unless the box routes)
+- ufw logging is on
+- IPv6 is filtered (`IPV6=yes`)
+- BBSFirewall's own rules are in place
+- no other rules sit on the ports BBSFirewall manages. A hand-made `allow from Anywhere` on the admin SSH port or the editor port is flagged as a risk, because it bypasses Trusted Hosts.
+- no other ports are open to everyone
+
+Three fixes can be applied from the page, each after typing `FIX`: **set default deny**, **turn logging on**, and **remove selected rules**. They need `UFW_ENABLED=true`. Each fix re-reads ufw first and is refused if, afterwards, a port sshd listens on, the admin SSH port or the editor port would have no allow rule, or your own address could no longer reach the editor. The fixes never touch BBSFirewall's own rules, and application-profile rules such as `OpenSSH` are left for you to remove with `ufw` yourself. BBSFirewall still never turns ufw on or off.
 
 > A cloud provider's own network firewall sits in front of ufw and is invisible to it. If ufw says a port is open but callers still can't connect, check the provider's firewall too.
 
@@ -486,7 +670,7 @@ An HTTPS admin UI (default port **8443**) for editing `.env` and the whitelist /
 bash setup-config-cert.sh admin.example.com --email you@example.com
 
 # ...or self-signed for a bare IP / internal hostname
-bash setup-config-cert.sh 95.182.86.146 --self-signed
+bash setup-config-cert.sh 203.0.113.10 --self-signed
 
 # 2. Allowlist the IP(s) you will administer from
 cp trustedhosts.txt.example trustedhosts.txt
@@ -511,13 +695,17 @@ from Security Settings, under your username in the top-right of the header.
 
 > **Expose the editor port directly.** The trusted-host gate matches the real TCP peer address — it deliberately ignores `X-Forwarded-For`. Behind a reverse proxy every request would appear to come from the proxy, breaking the gate; the editor logs a warning if it sees a forwarding header. For defence in depth, also restrict the port at the host firewall (`ufw allow from <admin-ip> to any port 8443`) or bind it to a private interface / `127.0.0.1` (SSH tunnel) with `CONFIG_EDITOR_BIND`.
 
-### Tabs
+### Layout
 
-- **Settings** — the whole `.env`, grouped into collapsible sections with per-field help and a *more* toggle for longer explanations (e.g. SSH terminate vs passthrough).
-- **Lists** — the **Whitelist / Blocklist / Trusted Hosts / Triggers / API Trusted Hosts** editors, labeled by name, not filename, with "Add my IP" / "/24" / "/29" quick-add buttons on Whitelist and Blocklist.
-- **Tools** — one-click **download / update** of the MaxMind GeoIP database (needs `MAXMIND_LICENSE_KEY` saved), **generate an SSH host key** for terminate mode, **issue a Let's Encrypt certificate** for the editor or the port-443 redirect (installs certbot if missing; console output shown on success or failure),, **check for / apply updates** or roll back to a backup (see [Updating](#-updating) — Linux-only, restarts on success, automatic rollback on failure), and manage **host firewall (UFW)** rules. Updates, rollback and UFW are Global Admin only.
-- **System Stats** — live CPU %, load average, memory, process RSS, disk, bandwidth (current/avg/peak), BBSFirewall folder and log-file disk usage, per-interface network throughput, and firewall counters (active connections, accepted/rejected, blocklist size, temp-blocked IPs). Auto-refreshes every 4s.
-- **Logs** — browse the per-proxy rotated log files written by `file-logger.js` (`LOG_FILE_ENABLED`, on by default — see Retention below). Files are grouped by proxy type, with anything older than 30 days automatically folded into per-month sections so a long-running board's log list stays readable instead of scrolling forever. Search every file at once, open a file at any point (with **Follow** for today's file), download one file or all of them as a `.zip`, or delete one (Global Admin only).
+A menu on the left groups everything by what it is for. Groups fold away with a click, and the editor remembers which ones you closed. Light and dark themes are a button in the header.
+
+- **Firewall policy** — **Allow & block lists** (Whitelist and Blocklist, with "Add my IP" / "/24" / "/29" buttons), **Auto-block triggers** (settings and the pattern list), **Country blocking** (settings plus one-click **download / update** of the MaxMind GeoIP database; needs `MAXMIND_LICENSE_KEY` saved), and **Limits & rate limiting**.
+- **Services** — **Telnet**, **SSH** (plus **generate an SSH host key** for terminate mode), **Additional listeners**, **fTelnet web terminal**, **Web redirect** and **PROXY Protocol**.
+- **Host firewall** — **UFW rules**: settings, Preview / Apply, kernel block push and the ufw drop log (Global Admin only).
+- **Monitor** — **System stats** (live CPU %, load average, memory, process RSS, disk, bandwidth current/avg/peak, BBSFirewall folder and log-file disk usage, per-interface throughput, and firewall counters; refreshes every 4s) and **Logs** (the per-proxy rotated log files written by `file-logger.js`, grouped by proxy type, with anything older than 30 days folded into per-month sections. Search every file at once, open a file at any point with **Follow** for today's file, download one file or all of them as a `.zip`, or delete one; delete is Global Admin only).
+- **System** — **Admin access** (editor settings and Trusted Hosts), **API & status** (Management API settings, API Trusted Hosts, Status Endpoint Trusted Hosts), **Certificates** (issue a Let's Encrypt certificate for the editor or the port-443 redirect; installs certbot if missing and shows certbot's output), and **Updates & maintenance** (check for / apply updates or roll back to a backup — see [Updating](#-updating); logging settings; server reboot). Updates, rollback and reboot are Global Admin only.
+
+Every setting has its own help text, with a *more* link for longer explanations (e.g. SSH terminate vs passthrough). One **Save changes** button at the bottom saves every page at once.
 - **Security Settings** — under your username in the header: change your password, enable/disable MFA (TOTP QR code + one-time backup codes), regenerate backup codes, and whitelist your own IP.
 
 ### Behavior
@@ -555,7 +743,7 @@ The key is compared in constant time and never logged; 5 bad keys from one IP lo
 | Method + path | Does |
 |---|---|
 | `GET /api/config` | Full `.env` (grouped, with the current list-file contents and `status.version`) |
-| `GET /api/health` | Cert/GeoIP/SSH host key health (Tools tab) |
+| `GET /api/health` | Cert/GeoIP/SSH host key health |
 | `GET /api/stats` | Live host + firewall metrics (CPU, memory, disk, network, connection counters) |
 | `POST /api/save` | Write `.env` and/or the list files — same body the UI sends: `{"env":{"KEY":{"value":"...","enabled":true}},"files":{"blocklist":"..."}}`. Same backup → validate-in-child → restore-on-failure guard. |
 | `POST /api/restart` | `pm2 restart` the firewall |
@@ -591,7 +779,8 @@ curl -s https://your-host:8443/status
   "ok": true,
   "version": "1.4.0",
   "uptimeSec": 86412,
-  "listeners": { "telnet": true, "ssh": true, "webRedirect": true, "configEditor": true }
+  "listeners": { "telnet": true, "ssh": true, "webRedirect": true, "ftelnet": false, "configEditor": true },
+  "extraListeners": [ { "name": "Door games", "type": "telnet", "port": 2323, "up": true } ]
 }
 ```
 
@@ -604,7 +793,7 @@ Since there's **no key or session to fall back on**, `status-trustedhosts.txt` i
 203.0.113.10        # your Uptime Kuma server
 ```
 
-Edit it live from the **Lists** tab ("Status Endpoint Trusted Hosts") or `STATUS_TRUSTEDHOSTS_PATH` in `.env`.
+Edit it live from **System › API & status** ("Status Endpoint Trusted Hosts") or `STATUS_TRUSTEDHOSTS_PATH` in `.env`.
 
 ---
 
@@ -689,6 +878,8 @@ BLOCKLIST_PATH=./blocklist.txt
 
 Automatically blocks IPs that hammer the connection too frequently. Temporary blocks expire after `RATE_LIMIT_BLOCK_DURATION_MS`.
 
+IPv6 callers are counted per /64 (`RATE_LIMIT_IPV6_PREFIX`), for the rate limit and for `MAX_CONNECTIONS_PER_IP`, and a rate-limit block covers that whole network. One IPv6 host is normally given a whole /64, so counting each address alone would let it rotate addresses to dodge both. Callers who share one /64 (a household or office) share its limits, just as callers behind one IPv4 address do. Auto-block triggers still block the exact address.
+
 ```env
 RATE_LIMIT_ENABLED=true
 MAX_CONNECTIONS_PER_WINDOW=10
@@ -733,6 +924,8 @@ BBSFirewall/
 ├── server.js              # Main entry point, connection manager, graceful shutdown
 ├── proxy.js               # Bidirectional TCP proxy handler
 ├── ssh.js                 # SSH server — accepts any credentials, proxies to telnet
+├── ftelnet.js             # fTelnet web terminal (WebSocket) proxy
+├── websocket.js           # Minimal RFC 6455 WebSocket server codec used by ftelnet.js
 ├── web-redirect.js        # HTTP + HTTPS redirect server with ACME challenge support
 ├── config-editor.js       # HTTPS web config editor (server, sessions, .env writer, tools, stats)
 ├── config-editor-ui.js    # Config editor HTML views (login, MFA challenge, app shell)
@@ -748,7 +941,7 @@ BBSFirewall/
 ├── zip-stream.js          # Streams "download all logs" as a .zip
 ├── updater.js             # Self-update and rollback engine
 ├── update.js              # Command-line updater (node update.js)
-├── metrics.js             # Shared live counters read by the config editor's System Stats tab
+├── metrics.js             # Shared live counters read by the config editor's System stats page
 ├── proxy-protocol.js      # PROXY Protocol v1 header builder
 ├── config.js              # Configuration loading and validation
 ├── logger.js              # Log level filtering
@@ -758,6 +951,7 @@ BBSFirewall/
 ├── download-geoip.js      # GeoIP database setup helper
 ├── setup-certs.sh         # Let's Encrypt certificate setup script (web redirect)
 ├── setup-config-cert.sh   # TLS cert setup for the config editor (LE or self-signed)
+├── setup-logrotate.sh     # Rotation for pm2's log files (installs bbsfirewall.logrotate)
 ├── api-smoke.sh           # Management API smoke test
 ├── ecosystem.config.js    # PM2 process config
 ├── package.json

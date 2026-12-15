@@ -35,9 +35,12 @@ const execFileAsync = promisify(execFile);
 const dotenv = require('dotenv');
 
 const logger = require('./logger');
-const { config } = require('./config');
+const { config, ftelnetCertPairs } = require('./config');
+const listenersFile = require('./listeners');
 const trustedhosts = require('./trustedhosts');
 const ufw = require('./ufw');
+const ufwCheck = require('./ufw-check');
+const ufwRateLimit = require('./ufw-ratelimit');
 const ufwBlocks = require('./ufw-blocks');
 const views = require('./config-editor-ui');
 const metrics = require('./metrics');
@@ -106,6 +109,11 @@ const ENV_SCHEMA = [
         help: 'Hostname or IP of the BBS the firewall forwards accepted connections to.' },
       { key: 'BACKEND_PORT', type: 'port', label: 'Backend port', def: '23', required: true,
         help: 'Port the BBS listens on (usually 23 for telnet).' },
+      { key: 'BACKEND_BLOCK_METADATA', type: 'bool', label: 'Refuse cloud metadata / link-local backends', def: 'true',
+        help: 'On (recommended): no backend - this one, SSH passthrough, fTelnet or an additional listener - may be a link-local address (169.254.x.x, fe80::) or a cloud metadata endpoint. Global Admin only.',
+        helpLong: 'Cloud servers answer on 169.254.169.254 (and a few other addresses) with the VM’s own credentials. Anyone who can set a backend host could otherwise point a port at it and read them. The check uses the address a hostname actually resolves to, at connect time. Refused connections are logged as BLOCKED. Turn it off only if your BBS really lives on a link-local address.' },
+      { key: 'BACKEND_BLOCKED_ADDRESSES', type: 'csv', label: 'More addresses no backend may use', def: '',
+        help: 'Optional IPs or CIDR ranges, comma-separated, refused as backends in the same way (for example an internal network the BBS must never reach). Global Admin only.' },
       { key: 'ENCODING_DETECTION', type: 'bool', label: 'Encoding-based backend routing', def: 'false',
         help: 'Send UTF-8 and CP437 callers to different backend ports.',
         helpLong: 'When on, the firewall guesses the caller’s character encoding and routes CP437 (DOS/ANSI) clients to BACKEND_PORT_CP437 and UTF-8 clients to BACKEND_PORT_UTF8, instead of the single BACKEND_PORT. Only reliable for SSH callers (telnet gives nothing to sniff, so telnet always uses the CP437 port).' },
@@ -125,10 +133,10 @@ const ENV_SCHEMA = [
         help: 'Drop a connection after this many milliseconds with no traffic. 300000 = 5 minutes. 0 disables it.' },
     ]},
   { name: 'Country Blocking', icon: 'globe',
-    help: 'Refuse callers by country using a local MaxMind GeoLite2 database. Needs the database downloaded (see the Tools tab) and a MaxMind license key.',
+    help: 'Refuse callers by country using a local MaxMind GeoLite2 database. Needs the database downloaded (GeoIP database card below) and a MaxMind license key.',
     fields: [
       { key: 'MAXMIND_LICENSE_KEY', type: 'secret', label: 'MaxMind license key', def: '',
-        help: 'Free key from maxmind.com. Once set (and saved), use the Tools tab to download or update the GeoIP database.' },
+        help: 'Free key from maxmind.com. Once set (and saved), use the GeoIP database card below to download or update the GeoIP database.' },
       { key: 'BLOCKED_COUNTRIES', type: 'csv', label: 'Blocked country codes', def: '',
         help: 'Comma-separated ISO 3166-1 alpha-2 codes, e.g. CN,RU,KP,IR. Callers geolocated to one of these are refused.' },
       { key: 'BLOCK_UNKNOWN_COUNTRIES', type: 'bool', label: 'Block when country is unknown', def: 'false',
@@ -153,6 +161,8 @@ const ENV_SCHEMA = [
         help: 'Length of the sliding window, in milliseconds. 60000 = 1 minute. Minimum 1000.' },
       { key: 'RATE_LIMIT_BLOCK_DURATION_MS', type: 'int', label: 'Block duration (ms)', def: '300000', required: true,
         help: 'How long an IP stays blocked after tripping the limit. 300000 = 5 minutes.' },
+      { key: 'RATE_LIMIT_IPV6_PREFIX', type: 'int', label: 'IPv6 network size counted as one caller', def: '64', required: false,
+        help: 'An IPv6 caller is counted per network of this size, for the rate limit above and for Max connections per IP. One host is normally given a whole /64 and can use any address in it, so counting each address alone let it dodge both limits. 32-128; 128 = each address on its own.' },
     ]},
   { name: 'Auto-Block Triggers', icon: 'alert',
     help: 'Scan the first bytes a caller sends for known bot / scanner / exploit strings and blacklist the source IP on a match. Edit the pattern list in the Triggers section below. Whitelisted IPs are never auto-blocked.',
@@ -176,7 +186,7 @@ const ENV_SCHEMA = [
         helpLong: 'Only enable this if the backend BBS (or a companion module) understands PROXY Protocol v1. Sent to a backend that does not, the header is read as session garbage and every connection breaks.' },
     ]},
   { name: 'Web Redirect', icon: 'redirect',
-    help: 'Optional tiny web server so browsers that hit the firewall’s IP get bounced to your real site. Use the Tools tab to issue a Let’s Encrypt certificate for port 443.',
+    help: 'Optional tiny web server so browsers that hit the firewall’s IP get bounced to your real site. Issue a Let’s Encrypt certificate for port 443 from System › Certificates.',
     fields: [
       { key: 'WEB_REDIRECT_ENABLED', type: 'bool', label: 'Enable HTTP (port 80) redirect', def: 'false',
         help: 'Serve a 301 redirect on port 80. Also serves Let’s Encrypt ACME challenges for cert issuance.' },
@@ -187,11 +197,11 @@ const ENV_SCHEMA = [
       { key: 'HTTPS_REDIRECT_PORT', type: 'port', label: 'HTTPS redirect port', def: '443',
         help: 'Port for the HTTPS redirect listener.' },
       { key: 'HTTPS_CERT_PATH', type: 'string', label: 'HTTPS redirect cert path', def: './certs/fullchain.pem',
-        help: 'Path to the fullchain PEM for the port-443 redirect. setup-certs.sh / the Tools tab write this.' },
+        help: 'Path to the fullchain PEM for the port-443 redirect. setup-certs.sh / System › Certificates write this.' },
       { key: 'HTTPS_KEY_PATH', type: 'string', label: 'HTTPS redirect key path', def: './certs/privkey.pem',
         help: 'Path to the private key PEM for the port-443 redirect.' },
       { key: 'HTTPS_CERT_DOMAIN', type: 'string', label: 'Redirect cert domain', def: '',
-        help: 'Public hostname (DNS must point here) the Tools tab issues the port-443 Let’s Encrypt certificate for.' },
+        help: 'Public hostname (DNS must point here) System › Certificates issues the port-443 Let’s Encrypt certificate for.' },
       { key: 'HTTPS_CERT_EMAIL', type: 'string', label: 'Redirect cert contact email', def: '',
         help: 'Optional. Certbot sends expiry warnings here.' },
     ]},
@@ -207,11 +217,11 @@ const ENV_SCHEMA = [
       { key: 'CONFIG_EDITOR_BIND', type: 'string', label: 'Bind address', def: '0.0.0.0',
         help: '0.0.0.0 listens on every interface; set a specific IP to limit it, or 127.0.0.1 to require an SSH tunnel.' },
       { key: 'CONFIG_EDITOR_CERT_PATH', type: 'string', label: 'Editor cert path', def: './certs/config-editor/fullchain.pem',
-        help: 'Fullchain PEM for this UI’s HTTPS. Written by setup-config-cert.sh / the Tools tab.' },
+        help: 'Fullchain PEM for this UI’s HTTPS. Written by setup-config-cert.sh / System › Certificates.' },
       { key: 'CONFIG_EDITOR_KEY_PATH', type: 'string', label: 'Editor key path', def: './certs/config-editor/privkey.pem',
         help: 'Private key PEM for this UI’s HTTPS.' },
       { key: 'CONFIG_EDITOR_CERT_DOMAIN', type: 'string', label: 'Editor cert domain', def: '',
-        help: 'Public hostname the Tools tab issues this UI’s Let’s Encrypt certificate for.' },
+        help: 'Public hostname System › Certificates issues this UI’s Let’s Encrypt certificate for.' },
       { key: 'CONFIG_EDITOR_CERT_EMAIL', type: 'string', label: 'Editor cert contact email', def: '',
         help: 'Optional certbot contact email for the editor certificate.' },
       { key: 'CONFIG_EDITOR_TRUSTEDHOSTS_PATH', type: 'string', label: 'Trusted hosts file path', def: './trustedhosts.txt',
@@ -220,8 +230,11 @@ const ENV_SCHEMA = [
         help: 'Log an idle admin out after this long. 1800000 = 30 minutes. Minimum 60000.' },
       { key: 'CONFIG_EDITOR_HTTP_REDIRECT_ENABLED', type: 'bool', label: 'Redirect plain HTTP to HTTPS', def: 'true',
         help: 'On by default. When a browser hits this editor’s port with plain http:// (no TLS), answer with a 301 to the https:// URL instead of failing the handshake (ERR_EMPTY_RESPONSE). Same port — no extra listener. Set false to just drop such requests.' },
+      { key: 'CONFIG_EDITOR_HSTS', type: 'bool', label: 'HSTS (always use HTTPS)', def: 'false',
+        help: 'Off by default. Tells browsers to always use https:// for this editor’s hostname, for 180 days. Only with a real certificate, reached by hostname (browsers ignore it for a bare IP).',
+        helpLong: 'Once a browser has seen this, it will not let you click past a certificate warning on this hostname. If the editor’s certificate ever expires, that browser cannot open the editor until the certificate is renewed (over SSH: bash setup-config-cert.sh --renew) or the 180 days pass. It applies to the whole hostname on every port, so plain http:// on the same name (the port-80 web redirect, for one) is sent to https:// by the browser too. It never covers other names (no includeSubDomains) and is not submitted to browser preload lists.' },
       { key: 'REBOOT_ENABLED', type: 'bool', label: 'Allow full server reboot', def: 'false',
-        help: 'Off by default. Adds a "Reboot server" button to the Tools tab for Global Admin accounts — a full OS reboot, not just an app restart.',
+        help: 'Off by default. Adds a "Reboot server" button to System › Updates & maintenance for Global Admin accounts — a full OS reboot, not just an app restart.',
         helpLong: 'Meaningfully higher risk than the always-available "Restart firewall" button: that one restarts the BBSFirewall process (always SSH-recoverable in seconds); this one reboots the whole host, which is unreachable for several minutes and, if the box does not actually come back on its own, can need your hosting provider\'s own console to recover. Turning this on does not remove the other safety rails — it is only reachable by a Global Admin account, requires typing "REBOOT" to confirm, and is still refused at request time unless BBSFirewall can confirm pm2 has a working boot-time service on this host. Leave this off unless you specifically want that recovery option available.' },
     ]},
   { name: 'Management API', icon: 'key',
@@ -254,11 +267,11 @@ const ENV_SCHEMA = [
     fields: [
       { key: 'SSH_MODE', type: 'enum', label: 'SSH mode', def: 'off', options: ['off', 'terminate', 'passthrough'],
         help: 'off = no SSH listener. terminate = the firewall IS the SSH server. passthrough = the firewall is a plain pipe to a backend that runs its own SSH.',
-        helpLong: 'TERMINATE — the firewall speaks SSH itself, accepts any username/password, decrypts the session, and opens a plain telnet connection to BACKEND_HOST:BACKEND_PORT. Use this when the BBS only does telnet. Needs an SSH host key (generate one on the Tools tab) and a cipher list for old terminal clients. Encoding detection works here. Trade-offs: no public-key / passwordless login, no SFTP, and Zmodem/Ymodem file transfers are unreliable over the bridge — the firewall→backend hop is plain telnet.\n\nPASSTHROUGH — the firewall does NOT decrypt anything. It runs the same IP-layer checks as the telnet proxy (whitelist, blocklist, rate limit, country block, per-IP cap) and forwards the still-encrypted stream to a backend that runs its own SSH daemon (SSH_BACKEND_HOST:SSH_BACKEND_PORT). Preserves public-key login, SFTP, and reliable file transfers because the client is really talking to the backend’s sshd. No host key or cipher settings needed here; encoding detection is off (nothing to sniff).\n\nRule of thumb: backend is telnet-only → terminate. Backend already has sshd → passthrough.' },
+        helpLong: 'TERMINATE — the firewall speaks SSH itself, accepts any username/password, decrypts the session, and opens a plain telnet connection to BACKEND_HOST:BACKEND_PORT. Use this when the BBS only does telnet. Needs an SSH host key (generate one with the SSH host key card on this page) and a cipher list for old terminal clients. Encoding detection works here. Trade-offs: no public-key / passwordless login, no SFTP, and Zmodem/Ymodem file transfers are unreliable over the bridge — the firewall→backend hop is plain telnet.\n\nPASSTHROUGH — the firewall does NOT decrypt anything. It runs the same IP-layer checks as the telnet proxy (whitelist, blocklist, rate limit, country block, per-IP cap) and forwards the still-encrypted stream to a backend that runs its own SSH daemon (SSH_BACKEND_HOST:SSH_BACKEND_PORT). Preserves public-key login, SFTP, and reliable file transfers because the client is really talking to the backend’s sshd. No host key or cipher settings needed here; encoding detection is off (nothing to sniff).\n\nRule of thumb: backend is telnet-only → terminate. Backend already has sshd → passthrough.' },
       { key: 'SSH_LISTEN_PORT', type: 'port', label: 'SSH listen port', def: '2222',
         help: 'Port the SSH front door listens on (both modes use this).' },
       { key: 'SSH_HOST_KEY', type: 'string', label: 'SSH host key path', def: './ssh_host_key',
-        help: 'terminate mode only. Path to the firewall’s SSH private host key. Generate one on the Tools tab if you do not have it.' },
+        help: 'terminate mode only. Path to the firewall’s SSH private host key. Generate one with the SSH host key card on this page if you do not have it.' },
       { key: 'SSH_BACKEND_HOST', type: 'string', label: 'SSH backend host', def: '',
         help: 'passthrough mode only. The backend that runs its own SSH server. Defaults to BACKEND_HOST if left unset.' },
       { key: 'SSH_BACKEND_PORT', type: 'port', label: 'SSH backend port', def: '22',
@@ -266,8 +279,33 @@ const ENV_SCHEMA = [
       { key: 'SSH_PROXY_PROTOCOL', type: 'bool', label: 'Send PROXY Protocol v1 to SSH backend', def: 'false',
         help: 'passthrough mode only. Prepend a PROXY v1 header for the backend sshd. Only enable if that sshd understands it — a plain SSH server drops the handshake otherwise.' },
     ]},
+  { name: 'fTelnet Web Terminal', icon: 'network',
+    help: 'Optional WebSocket listener so the fTelnet web terminal (an HTML5 telnet/RLogin client you embed in a web page) can reach the BBS through the firewall — the same job as a stand-alone fTelnetProxy. Callers get every check telnet callers get. Telnet connections go to the same BBS as regular telnet callers (Backend host and port on the Telnet page, with the same PROXY Protocol setting), so there is nothing extra to set for them; only RLogin needs its own port below. In your fTelnet embed, set ProxyHostname to this server’s public name, both ProxyPort and ProxyPortSecure to the port below, and Port to your telnet port (or the RLogin port).',
+    fields: [
+      { key: 'FTELNET_ENABLED', type: 'bool', label: 'Enable the fTelnet proxy', def: 'false',
+        help: 'Off by default. Restart to apply.',
+        helpLong: 'fTelnet runs in the browser and cannot open a raw telnet connection, so it opens a WebSocket (ws:// or wss://) to a proxy, which makes the real connection to the BBS. With this on, BBSFirewall is that proxy. It is never an open relay: fTelnet names a host and port in its request, but the host is ignored — connections always go to BACKEND_HOST. The port only chooses telnet (LISTEN_PORT or BACKEND_PORT) or RLogin (the RLogin port below); any other port is refused. Telnet connections follow the PROXY Protocol setting above, so the BBS sees the caller’s real IP.' },
+      { key: 'FTELNET_LISTEN_PORT', type: 'port', label: 'WebSocket listen port', def: '723',
+        help: 'One port serves both ws:// and wss://. Use it for both ProxyPort and ProxyPortSecure in the fTelnet embed. Opened to Anywhere by UFW management.' },
+      { key: 'FTELNET_CERT_DOMAIN', type: 'string', label: 'wss:// cert domain', def: '',
+        help: 'Public hostname the fTelnet embed uses as ProxyHostname (DNS must point here). System › Certificates issues its Let’s Encrypt certificate. Not needed if the web redirect’s certificate already covers that name.' },
+      { key: 'FTELNET_CERT_EMAIL', type: 'string', label: 'wss:// cert contact email', def: '',
+        help: 'Optional. Certbot sends expiry warnings here.' },
+      { key: 'FTELNET_CERT_PATH', type: 'string', label: 'wss:// cert path (override)', def: '',
+        help: 'Leave empty: the proxy uses its own certificate once issued (certs/ftelnet/), otherwise the web redirect’s. Set a fullchain PEM path only to use some other certificate.',
+        helpLong: 'A web page served over https can only open wss://, so in practice the proxy needs a certificate for the hostname in the fTelnet embed. With this empty, the proxy checks about once a minute and uses, in order: its own Let’s Encrypt certificate in certs/ftelnet/ (issued from System › Certificates), then the port-443 redirect certificate (HTTPS_CERT_PATH). Issuing, renewing or switching needs no restart.' },
+      { key: 'FTELNET_KEY_PATH', type: 'string', label: 'wss:// key path (override)', def: '',
+        help: 'Private key PEM to go with the cert path above. Leave both empty for the automatic choice.' },
+      { key: 'FTELNET_ALLOWED_ORIGINS', type: 'csv', label: 'Allowed web pages (origins)', def: '',
+        help: 'Comma-separated, e.g. https://www.mybbs.com,https://mybbs.com. Only pages on these sites may use the proxy. Empty = any site.',
+        helpLong: 'Browsers send the address of the page that opened the WebSocket (its Origin), and this list is checked against it. It stops other web sites from embedding a terminal that uses your proxy. It does not stop a program that fakes the header — every caller still goes through the IP checks either way.' },
+      { key: 'FTELNET_RLOGIN_PORT', type: 'port', label: 'BBS RLogin port', def: '',
+        help: 'For fTelnet’s rlogin connection type: the RLogin port on BACKEND_HOST (often 513). The embed’s Port must be this same number. Empty = RLogin refused.' },
+      { key: 'FTELNET_RLOGIN_PROXY_PROTOCOL', type: 'bool', label: 'Send PROXY Protocol v1 to RLogin port', def: 'false',
+        help: 'Only if the BBS’s RLogin port understands PROXY Protocol. Telnet connections use the PROXY Protocol setting above instead.' },
+    ]},
   { name: 'Host Firewall (UFW)', icon: 'shield',
-    help: 'Optional — reconciles a tagged subset of this host’s own ufw rules against the settings above (telnet/SSH/web-redirect ports open to anyone, the config editor and admin SSH port scoped to Trusted Hosts). Requires ufw installed. Off by default. This never enables or disables ufw itself — turn ufw on yourself first; BBSFirewall only ever manages individual rules within an already-active ufw. Changes are made from the Tools tab (Preview, then Apply), or automatically with Auto-apply below.',
+    help: 'Optional — reconciles a tagged subset of this host’s own ufw rules against the settings above (telnet/SSH/web-redirect ports open to anyone, the config editor and admin SSH port scoped to Trusted Hosts). Requires ufw installed. Off by default. This never enables or disables ufw itself — turn ufw on yourself first; BBSFirewall only ever manages individual rules within an already-active ufw. Changes are made from the Host firewall card on this page (Preview, then Apply), or automatically with Auto-apply below.',
     fields: [
       { key: 'UFW_ENABLED', type: 'bool', label: 'Enable UFW rule management', def: 'false',
         help: 'Needs Admin SSH port set below, and ufw already installed and enabled on this host.' },
@@ -276,12 +314,25 @@ const ENV_SCHEMA = [
         helpLong: 'This is deliberately a separate, explicit field rather than something BBSFirewall guesses. In SSH passthrough mode, port 22 is likely the BBS’s own sshd, not this host’s management SSH — conflating the two could compute a rule set that leaves your actual admin access without an allow rule. Scoped to the same Trusted Hosts list as the config editor.' },
       { key: 'UFW_AUTO_APPLY', type: 'bool', label: 'Auto-apply on save/startup', def: 'false',
         help: 'Applies rule changes automatically at startup and after each Save, instead of a manual Preview + Apply. Needs UFW rule management on.',
-        helpLong: 'Uses the same checks as Apply: never leaves the admin SSH port without an allow rule, and never removes the only rule for a port sshd is listening on. It is stricter than a manual Apply: if it cannot tell which ports sshd uses, or the change would remove more than half of the rules, it changes nothing and the Tools tab asks you to Preview and Apply yourself. Settings changed in .env take effect at the next restart, so that is when their rules are applied; Trusted Hosts changes apply right after Save. The result of the last run is shown in the Tools tab.' },
+        helpLong: 'Uses the same checks as Apply: never leaves the admin SSH port without an allow rule, and never removes the only rule for a port sshd is listening on. It is stricter than a manual Apply: if it cannot tell which ports sshd uses, or the change would remove more than half of the rules, it changes nothing and the Host firewall card asks you to Preview and Apply yourself. Settings changed in .env take effect at the next restart, so that is when their rules are applied; Trusted Hosts changes apply right after Save. The result of the last run is shown in the Host firewall card.' },
       { key: 'UFW_PUSH_BLOCKS', type: 'bool', label: 'Push blocks to ufw (kernel-level)', def: 'false',
         help: 'Mirrors Blocklist entries and trigger auto-blocks into ufw as "deny from" rules, so blocked callers are dropped by the kernel even while BBSFirewall restarts. Runs automatically. Needs UFW rule management on and a non-empty Trusted Hosts list.',
-        helpLong: 'Each rule denies the address on EVERY port, so entries that overlap Trusted Hosts, the Status or API allowlists, the Whitelist, or loopback are never pushed (the Tools tab lists any it skipped). Rate-limit blocks are not pushed — they are short and hit ordinary callers who reconnect too fast. Temporary trigger blocks are removed from ufw when they expire. Turning this off stops syncing but leaves already-pushed rules in place; remove them from the Tools tab.' },
+        helpLong: 'Each rule denies the address on EVERY port, so entries that overlap Trusted Hosts, the Status or API allowlists, the Whitelist, or loopback are never pushed (the Host firewall card lists any it skipped). Rate-limit blocks are not pushed — they are short and hit ordinary callers who reconnect too fast. Temporary trigger blocks are removed from ufw when they expire. Turning this off stops syncing but leaves already-pushed rules in place; remove them from the Host firewall card.' },
       { key: 'UFW_BLOCK_MAX_RULES', type: 'int', label: 'Max pushed block rules', def: '1000',
         help: 'Upper limit on kernel block rules (1-10000). Over the limit, temporary blocks come first, then CIDR ranges, then the newest single IPs — the app still blocks everything else itself.' },
+      { key: 'UFW_RATE_LIMIT_ENABLED', type: 'bool', label: 'Kernel connection-rate limit', def: 'false',
+        help: 'Drops new connections from an address that opens them faster than the rate below, in the kernel, before they reach BBSFirewall. Stops port scanners and connection floods cheaply. Open sessions are never affected. Needs UFW rule management on.',
+        helpLong: 'BBSFirewall adds a marked block to ufw\u2019s own custom-rules file (/etc/ufw/before.rules and before6.rules) and reloads ufw, so the limit survives reboots. It covers the BBS ports only, never the admin SSH port or this editor\u2019s port. Whitelist and Trusted Hosts addresses are exempt. Counting is per source address (IPv6: per /64 by default). Changes apply at startup and shortly after a Save; turning this off removes the block. If ufw cannot reload the rules, the previous files are put back.' },
+      { key: 'UFW_RATE_LIMIT_PER_MINUTE', type: 'int', label: 'Rate limit: new connections per minute', def: '12',
+        help: 'Sustained new connections allowed per minute from one address (1-10000), after the burst below.' },
+      { key: 'UFW_RATE_LIMIT_BURST', type: 'int', label: 'Rate limit: burst', def: '6',
+        help: 'How many connections in quick succession are allowed before the per-minute rate applies (1-10000).' },
+      { key: 'UFW_RATE_LIMIT_PORTS', type: 'csv', label: 'Rate limit: ports', def: '',
+        help: 'Ports to limit, comma-separated. Empty = the BBS ports: telnet, SSH, fTelnet and additional listeners. The admin SSH and editor ports are never limited.' },
+      { key: 'UFW_RATE_LIMIT_IPV6_PREFIX', type: 'int', label: 'Rate limit: IPv6 prefix', def: '64',
+        help: 'IPv6 addresses are counted per network of this size (32-128). 64 treats one household or server as one caller.' },
+      { key: 'FIREWALL_CHECK_KERNEL', type: 'bool', label: 'Firewall check: kernel settings', def: 'true',
+        help: 'Include kernel network settings (SYN cookies, reverse-path filtering, broadcast pings, IP forwarding) in the Firewall check. Read-only.' },
     ]},
 ];
 
@@ -300,7 +351,9 @@ const MASTER_ONLY_SECTIONS = new Set(['Config Editor', 'Management API', 'Host F
 const MASTER_ONLY_KEYS = new Set([
   ...ENV_SCHEMA.filter((s) => MASTER_ONLY_SECTIONS.has(s.name)).flatMap((s) => s.fields.map((f) => f.key)),
   'WHITELIST_PATH', 'BLOCKLIST_PATH', 'TRIGGER_LIST_PATH', 'LOG_DIR',
-  'SSH_HOST_KEY', 'HTTPS_CERT_PATH', 'HTTPS_KEY_PATH',
+  'SSH_HOST_KEY', 'HTTPS_CERT_PATH', 'HTTPS_KEY_PATH', 'FTELNET_CERT_PATH', 'FTELNET_KEY_PATH',
+  // The backend guard limits what a Firewall Admin can point a backend at.
+  'BACKEND_BLOCK_METADATA', 'BACKEND_BLOCKED_ADDRESSES',
 ]);
 // List files that decide who reaches this editor, the API, or GET /status.
 const MASTER_ONLY_FILES = new Set(['trustedhosts', 'apihosts', 'statushosts']);
@@ -461,6 +514,8 @@ function inlineValidate(map) {
   port('SSH_LISTEN_PORT', 'SSH_LISTEN_PORT');
   port('HTTPS_REDIRECT_PORT', 'HTTPS_REDIRECT_PORT');
   port('HOST_ADMIN_SSH_PORT', 'HOST_ADMIN_SSH_PORT');
+  port('FTELNET_LISTEN_PORT', 'FTELNET_LISTEN_PORT');
+  port('FTELNET_RLOGIN_PORT', 'FTELNET_RLOGIN_PORT');
 
   if (map.UFW_ENABLED && map.UFW_ENABLED.value === 'true' && map.UFW_ENABLED.enabled !== false &&
       (!map.HOST_ADMIN_SSH_PORT || !map.HOST_ADMIN_SSH_PORT.value)) {
@@ -1000,25 +1055,40 @@ async function hasCertbot() {
 // stalling the Settings tab and header version behind whichever probe was
 // slowest AND blocking the Node event loop for every other connection while
 // any one of them ran).
+// The certificate the fTelnet proxy would use with the saved .env: the first
+// candidate whose files exist (config.js ftelnetCertPairs). `source` says which
+// one: 'custom' (FTELNET_CERT_PATH), 'ftelnet' (its own), 'redirect', or
+// 'none' when no candidate exists (then wss:// is refused).
+async function ftelnetCertInfo() {
+  const pairs = ftelnetCertPairs((k) => envFileValue(k) || '');
+  const pick = pairs.find((p) => {
+    try { fs.statSync(path.resolve(p.cert)); fs.statSync(path.resolve(p.key)); return true; } catch (_) { return false; }
+  });
+  return Object.assign(await certInfo((pick || pairs[0]).cert), { source: pick ? pick.source : 'none' });
+}
+
 async function buildHealth() {
   const ce = config.configEditor;
   const rebootEnabled = !!config.configEditor.rebootEnabled;
-  const [sshHostKey, editorCert, redirectCert, certbotInstalled, pm2Startup] = await Promise.all([
+  const [sshHostKey, editorCert, redirectCert, ftelnetCert, certbotInstalled, pm2Startup] = await Promise.all([
     sshHostKeyStatus(),
     certInfo(envFileValue('CONFIG_EDITOR_CERT_PATH') || ce.certPath),
     certInfo(envFileValue('HTTPS_CERT_PATH') || config.httpsCertPath),
+    ftelnetCertInfo(),
     hasCertbot(),
     rebootEnabled && process.platform === 'linux' ? pm2StartupStatus() : Promise.resolve(null),
   ]);
   return {
     geoip: geoipStatus(),
     sshHostKey,
-    certs: { editor: editorCert, redirect: redirectCert },
+    certs: { editor: editorCert, redirect: redirectCert, ftelnet: ftelnetCert },
     certbotInstalled,
     domains: {
       editor: envFileValue('CONFIG_EDITOR_CERT_DOMAIN') || '',
       redirect: envFileValue('HTTPS_CERT_DOMAIN') || '',
+      ftelnet: envFileValue('FTELNET_CERT_DOMAIN') || '',
     },
+    ftelnetEnabled: envFileValue('FTELNET_ENABLED') === 'true',
     sshMode: envFileValue('SSH_MODE') || config.sshMode || 'off',
     platform: process.platform,
     rebootEnabled,
@@ -1081,11 +1151,25 @@ async function buildConfigPayload(session) {
     files[name] = { path: p, content: r.content, exists: r.exists, masterOnly: MASTER_ONLY_FILES.has(name) };
   }
 
+  // Additional listeners as saved on disk (not as running: an .env change
+  // waiting for a restart can hold them back). `base` is the file text, sent
+  // back on Save so an edit made elsewhere in the meantime is not overwritten.
+  const lf = listenersFile.loadListeners();
+  const listeners = {
+    items: lf.listeners,
+    base: lf.text,
+    error: lf.error,
+    status: listenerStatus(),
+    types: listenersFile.TYPES,
+    max: listenersFile.MAX_LISTENERS,
+  };
+
   return {
     csrf: session.csrf,
     username: session.username,
     sections,
     files,
+    listeners,
     status: {
       pid: process.pid,
       version: appVersion(),
@@ -1308,6 +1392,27 @@ async function doSave(req, res, session) {
     else if (disk.startsWith(baseText)) fileWrites.set(name, submitted + disk.slice(baseText.length));
     else conflicts.push(name);
   }
+  // Additional listeners (listeners.json). Same rules as a list file: only
+  // written when the submitted list differs, and refused if the file changed
+  // on disk since the page loaded (no merging - entries are not append-only).
+  const lDisk = listenersFile.loadListeners();
+  let listenersText = null; // new file text, or null = leave alone
+  if (Array.isArray(payload && payload.listeners)) {
+    const list = payload.listeners.map(listenersFile.normalizeListener);
+    const text = listenersFile.serializeListeners(list);
+    const current = lDisk.error ? lDisk.text : listenersFile.serializeListeners(lDisk.listeners);
+    // A file that can't be read shows as an empty list. A save that left that
+    // empty list alone (any other setting changed) must not replace the file:
+    // it may hold real listeners with one typo, fixable by hand.
+    const untouchedBroken = lDisk.error && !list.length && payload.listenersBase === lDisk.text;
+    if (text !== current && !untouchedBroken) {
+      const lErrors = listenersFile.validateListeners(list);
+      if (lErrors.length) return sendJson(res, 400, { errors: lErrors });
+      if (typeof payload.listenersBase === 'string' && payload.listenersBase !== lDisk.text) conflicts.push('listeners');
+      listenersText = text;
+    }
+  }
+
   if (conflicts.length) {
     return sendJson(res, 409, {
       error: `${conflicts.join(', ')} changed on disk since this page loaded. Nothing was saved — ` +
@@ -1327,23 +1432,53 @@ async function doSave(req, res, session) {
   // identical backup each time, and since only the newest backups are kept,
   // routine list edits pushed out the ones worth having.
   const envChanged = newText !== originalText;
+  const listenersChanged = listenersText !== null;
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const backupDir = path.join(dir, ENV_BACKUP_DIRNAME);
   const backupPath = path.join(backupDir, `${base}.bak.${stamp}`);
   let backupMade = false;
-  if (envChanged) {
+  const lFile = listenersFile.LISTENERS_FILE;
+  const lBase = path.basename(lFile);
+  const lHadFile = fs.existsSync(lFile);
+  const restoreListeners = () => {
     try {
-      if (originalText !== '') {
+      if (lHadFile) fs.writeFileSync(lFile, lDisk.text, { mode: SECRET_FILE_MODE });
+      else fs.unlinkSync(lFile);
+    } catch (_) {}
+  };
+  if (listenersChanged) {
+    try {
+      if (lHadFile) {
         fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
-        migrateLegacyBackups(dir, backupDir, base);
-        fs.copyFileSync(envPath, backupPath);
-        chmodQuiet(backupPath, SECRET_FILE_MODE);
-        backupMade = true;
+        const lb = path.join(backupDir, `${lBase}.bak.${stamp}`);
+        fs.copyFileSync(lFile, lb);
+        chmodQuiet(lb, SECRET_FILE_MODE);
+        pruneBackups(backupDir, lBase);
       }
-      fs.writeFileSync(envPath, newText, { mode: SECRET_FILE_MODE });
-      chmodQuiet(envPath, SECRET_FILE_MODE); // mode: only applies on create; enforce on overwrite too
+      fs.writeFileSync(lFile, listenersText, { mode: SECRET_FILE_MODE });
+      chmodQuiet(lFile, SECRET_FILE_MODE);
     } catch (err) {
-      return sendJson(res, 500, { error: 'Write failed: ' + err.message });
+      return sendJson(res, 500, { error: 'Write failed (listeners.json): ' + err.message });
+    }
+  }
+  // Listeners alone still get the fresh-process check below: it is what
+  // compares their ports with the ones .env opens.
+  if (envChanged || listenersChanged) {
+    if (envChanged) {
+      try {
+        if (originalText !== '') {
+          fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
+          migrateLegacyBackups(dir, backupDir, base);
+          fs.copyFileSync(envPath, backupPath);
+          chmodQuiet(backupPath, SECRET_FILE_MODE);
+          backupMade = true;
+        }
+        fs.writeFileSync(envPath, newText, { mode: SECRET_FILE_MODE });
+        chmodQuiet(envPath, SECRET_FILE_MODE); // mode: only applies on create; enforce on overwrite too
+      } catch (err) {
+        if (listenersChanged) restoreListeners();
+        return sendJson(res, 500, { error: 'Write failed: ' + err.message });
+      }
     }
 
     // Authoritative validation: a fresh process loading the new file. The child
@@ -1373,14 +1508,19 @@ async function doSave(req, res, session) {
         env: childEnv,
       });
     } catch (err) {
-      if (backupMade) {
-        try { fs.copyFileSync(backupPath, envPath); } catch (_) {}
-      } else {
-        try { fs.unlinkSync(envPath); } catch (_) {}
+      // Put back exactly what this save wrote - never touch an .env it left alone.
+      if (envChanged) {
+        if (backupMade) {
+          try { fs.copyFileSync(backupPath, envPath); } catch (_) {}
+        } else {
+          try { fs.unlinkSync(envPath); } catch (_) {}
+        }
       }
+      if (listenersChanged) restoreListeners();
       pruneBackups(backupDir, base);
       const detail = extractValidationErrors(err);
-      return sendJson(res, 400, { error: 'Configuration rejected, .env restored:\n' + detail });
+      const what = [envChanged ? '.env' : null, listenersChanged ? 'listeners' : null].filter(Boolean).join(' and ');
+      return sendJson(res, 400, { error: `Configuration rejected, ${what} restored:\n` + detail });
     }
 
     pruneBackups(backupDir, base);
@@ -1451,14 +1591,29 @@ async function doSave(req, res, session) {
   // SSH port rules admit. .env changes only take effect after a restart, and
   // the startup run picks those up.
   requestUfwAutoApply('settings saved');
+  // The kernel rate limit exempts Trusted Hosts and the Whitelist.
+  ufwRateLimit.requestSync('settings saved');
 
-  log.warn(`Config saved by "${sanitizeForLog(session.username)}" from ${clientIp(req)}`);
+  // Additional listeners apply now - unless .env changed too, since its
+  // ports only change at the restart and the listeners were checked against
+  // the new ones (a port moved from .env to a listener would not bind yet).
+  let listenersApplied = false;
+  if (listenersChanged && !envChanged && firewallInstance && firewallInstance.applyListeners) {
+    firewallInstance.applyListeners();
+    ufwRateLimit.requestSync('listeners changed'); // their ports are rate-limited too
+    listenersApplied = true;
+  }
+
+  log.warn(`Config saved by "${sanitizeForLog(session.username)}" from ${clientIp(req)}` +
+    (listenersChanged ? ' (additional listeners changed)' : ''));
 
   return sendJson(res, 200, {
     ok: true,
     backup: backupMade ? `${ENV_BACKUP_DIRNAME}/${path.basename(backupPath)}` : null,
     // .env changes need a restart; list files are reloaded live above.
     envChanged,
+    listenersChanged,
+    listenersApplied,
     files: fileResults,
     trustedHostCount: loadedTrustedHosts.entries.length,
   });
@@ -1626,8 +1781,8 @@ async function handleRebootServer(req, res, session) {
   if (!config.configEditor.rebootEnabled) {
     release('reboot');
     return sendJson(res, 403, {
-      error: 'Server reboot is disabled. Enable "Allow full server reboot" in Settings > Config ' +
-        'Editor and restart BBSFirewall to turn it on.',
+      error: 'Server reboot is disabled. Enable "Allow full server reboot" in System › Admin ' +
+        'access and restart BBSFirewall to turn it on.',
     });
   }
 
@@ -1880,22 +2035,21 @@ async function handleCert(req, res, session) {
   let target = 'editor';
   try {
     const b = JSON.parse(await readBody(req) || '{}');
-    if (b && b.target === 'redirect') target = 'redirect';
+    if (b && (b.target === 'redirect' || b.target === 'ftelnet')) target = b.target;
   } catch (_) {}
 
-  const domain = ((target === 'editor'
-    ? envFileValue('CONFIG_EDITOR_CERT_DOMAIN')
-    : envFileValue('HTTPS_CERT_DOMAIN')) || '').trim();
-  const email = ((target === 'editor'
-    ? envFileValue('CONFIG_EDITOR_CERT_EMAIL')
-    : envFileValue('HTTPS_CERT_EMAIL')) || '').trim();
+  const PREFIX = { editor: 'CONFIG_EDITOR_CERT', redirect: 'HTTPS_CERT', ftelnet: 'FTELNET_CERT' }[target];
+  const domain = (envFileValue(PREFIX + '_DOMAIN') || '').trim();
+  const email = (envFileValue(PREFIX + '_EMAIL') || '').trim();
 
   if (!domain) {
     release('cert');
     return sendJson(res, 400, {
-      error: target === 'editor'
-        ? 'Set CONFIG_EDITOR_CERT_DOMAIN in the Config Editor section and Save first.'
-        : 'Set HTTPS_CERT_DOMAIN in the Web Redirect section and Save first.',
+      error: {
+        editor: 'Set CONFIG_EDITOR_CERT_DOMAIN in the Config Editor section and Save first.',
+        redirect: 'Set HTTPS_CERT_DOMAIN in the Web Redirect section and Save first.',
+        ftelnet: 'Set FTELNET_CERT_DOMAIN in the fTelnet Web Terminal section and Save first.',
+      }[target],
     });
   }
   if (!/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(domain)) {
@@ -1910,17 +2064,24 @@ async function handleCert(req, res, session) {
   const script = target === 'editor' ? 'setup-config-cert.sh' : 'setup-certs.sh';
   const args = [script, domain];
   if (email) args.push('--email', email);
+  if (target === 'ftelnet') args.push('--ftelnet');
 
   log.warn(`Let's Encrypt issuance for ${target} (${domain}) requested by "${sanitizeForLog(session.username)}" from ${clientIp(req)}`);
   // The cert file the running listener loads. Comparing it before and after
   // tells a real reissue apart from certbot's "not yet due for renewal" no-op,
   // which also exits 0.
-  const certPath = target === 'editor'
-    ? (envFileValue('CONFIG_EDITOR_CERT_PATH') || config.configEditor.certPath)
-    : (envFileValue('HTTPS_CERT_PATH') || config.httpsCertPath);
-  const keyPath = target === 'editor'
-    ? (envFileValue('CONFIG_EDITOR_KEY_PATH') || config.configEditor.keyPath)
-    : (envFileValue('HTTPS_KEY_PATH') || config.httpsKeyPath);
+  // For fTelnet that is the copy setup-certs.sh --ftelnet writes; the proxy
+  // itself loads it within a minute (FTELNET_CERT_PATH unset).
+  const certPath = {
+    editor: envFileValue('CONFIG_EDITOR_CERT_PATH') || config.configEditor.certPath,
+    redirect: envFileValue('HTTPS_CERT_PATH') || config.httpsCertPath,
+    ftelnet: './certs/ftelnet/fullchain.pem',
+  }[target];
+  const keyPath = {
+    editor: envFileValue('CONFIG_EDITOR_KEY_PATH') || config.configEditor.keyPath,
+    redirect: envFileValue('HTTPS_KEY_PATH') || config.httpsKeyPath,
+    ftelnet: './certs/ftelnet/privkey.pem',
+  }[target];
   const readCert = () => { try { return fs.readFileSync(path.resolve(certPath)); } catch (_) { return null; } };
   const certBefore = readCert();
 
@@ -1929,9 +2090,14 @@ async function handleCert(req, res, session) {
     if (r.ok) invalidateHealthCache();
     if (r.ok) {
       const certAfter = readCert();
-      const label = target === 'editor' ? 'the editor' : 'the port-443 redirect';
+      const label = { editor: 'the editor', redirect: 'the port-443 redirect', ftelnet: 'the fTelnet proxy' }[target];
       if (certBefore && certAfter && certBefore.equals(certAfter)) {
         r.output += `\n\nThe certificate did not change, so there was nothing new to load into ${label}.`;
+      } else if (target === 'ftelnet') {
+        const custom = envFileValue('FTELNET_CERT_PATH');
+        r.output += custom
+          ? `\n\nCertificate issued to certs/ftelnet/. FTELNET_CERT_PATH is set to ${custom}, so the proxy keeps using that one; clear it to use this certificate.`
+          : '\n\nCertificate issued. The fTelnet proxy loads it within a minute — no restart needed.';
       } else {
         const reloaded = target === 'editor'
           ? reloadEditorCert()
@@ -1993,14 +2159,7 @@ async function computeUfwState() {
 
   const adminPort = config.ufw.adminSshPort;
   const ipv6Supported = ufw.hasIpv6Support();
-  const desired = ufw.desiredRules(config, {
-    trustedHosts: loadedTrustedHosts ? loadedTrustedHosts.entries : [],
-    statusHosts: loadedStatusHosts ? loadedStatusHosts.entries : [],
-    apiHosts: loadedApiHosts ? loadedApiHosts.entries : [],
-    apiEnabled: !!config.api.enabled,
-    adminSshPort: adminPort,
-    ipv6Supported,
-  });
+  const desired = ufw.desiredRules(config, Object.assign(ufwDesiredOpts(), { ipv6Supported }));
   const diff = ufw.diffRules(current.rules, desired);
 
   // Safety rail: a diff must never be allowed to leave the admin SSH port
@@ -2112,6 +2271,65 @@ async function handleUfwApply(req, res, session) {
   release('ufw');
   log.warn(`UFW apply completed by "${sanitizeForLog(session.username)}": ${JSON.stringify(result.changes)}`);
   return sendJson(res, 200, { ok: true, applied: true, changes: result.changes });
+}
+
+// ---------------------------------------------------------------------------
+// /api/ufw/check — the Firewall check (ufw-check.js): read-only report on the
+// host's ufw baseline. POST /api/ufw/check/fix applies one fix after a typed
+// FIX, with the lockout rails in ufw-check.js. Both Global Admin only, which
+// also keeps them off the key-authenticated API lane (it has no role).
+// ---------------------------------------------------------------------------
+function ufwDesiredOpts() {
+  return {
+    trustedHosts: loadedTrustedHosts ? loadedTrustedHosts.entries : [],
+    statusHosts: loadedStatusHosts ? loadedStatusHosts.entries : [],
+    apiHosts: loadedApiHosts ? loadedApiHosts.entries : [],
+    apiEnabled: !!config.api.enabled,
+    adminSshPort: config.ufw.adminSshPort,
+    // A listener whose port failed to bind (another service holds it) must
+    // not get an Anywhere rule: that would open the OTHER service to the
+    // world. Only a definite failure counts - one still retrying its bind
+    // keeps its rule, so an auto-apply can't close a port about to come up.
+    failedListenerIds: listenerStatus().filter((l) => l.state === 'error').map((l) => l.id),
+  };
+}
+
+async function handleUfwCheck(req, res, session) {
+  if (!requireMasterAdmin(res, session)) return;
+  try {
+    return sendJson(res, 200, await ufwCheck.runCheck(config, ufwDesiredOpts()));
+  } catch (err) {
+    return sendJson(res, 500, { error: `Could not read ufw: ${err.message}` });
+  }
+}
+
+async function handleUfwCheckFix(req, res, session) {
+  if (!requireMasterAdmin(res, session)) return;
+  if (!acquire(res, 'ufw')) return;
+  try {
+    let body;
+    try { body = JSON.parse(await readBody(req) || '{}'); } catch (_) { body = {}; }
+    if (String(body.confirm || '') !== 'FIX') return sendJson(res, 400, { error: 'Type FIX to confirm.' });
+    const action = String(body.action || '');
+    const keys = Array.isArray(body.rules) ? body.rules.slice(0, 200).map(String) : [];
+    log.warn(`Firewall check fix "${sanitizeForLog(action)}" requested by "${sanitizeForLog(session.username)}" from ${clientIp(req)}` +
+      (keys.length ? ` (${keys.length} rule(s))` : ''));
+    let result;
+    try {
+      result = await ufwCheck.applyFix(config, { action, keys, clientIp: clientIp(req) });
+    } catch (err) {
+      log.warn(`Firewall check fix "${sanitizeForLog(action)}" not applied: ${err.message}`);
+      return sendJson(res, 400, { error: err.message });
+    }
+    log.warn(`Firewall check fix "${sanitizeForLog(action)}" by "${sanitizeForLog(session.username)}": ` +
+      (result.changes.length ? JSON.stringify(result.changes) : 'nothing to change'));
+    // Removing rules can leave BBSFirewall's own set incomplete; let the
+    // normal auto-apply put any missing tagged rule back.
+    requestUfwAutoApply('firewall check fix');
+    return sendJson(res, 200, { ok: true, changes: result.changes });
+  } finally {
+    release('ufw');
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -2238,6 +2456,7 @@ async function handleUfwBlocksStatus(req, res, session) {
     // pending: a run is queued (a Save just happened); the page keeps polling
     // until it has run, so the result shows without a manual refresh.
     autoApply: { enabled: ufwAutoApplyOn(), running: ufwAutoRunning, pending: !!ufwAutoTimer, last: ufwAutoLast },
+    rateLimit: await ufwRateLimit.getStatus(config),
   });
 }
 
@@ -2319,20 +2538,40 @@ function restartAfterUpdate(req, keepSession) {
   }, 750);
 }
 
+// GET /api/update/verify: are the installed files exactly the signed release's?
+// Read-only (it fetches the signed file list from GitHub). Global Admin or API.
+async function handleUpdateVerify(req, res, session) {
+  if (!requireGlobalAdmin(res, session)) return;
+  const r = await updater.verifyInstalled(__dirname);
+  log.warn(`Installed-file check by "${sanitizeForLog(session.username)}": ` +
+    (r.ok ? `all ${r.checked} files of v${r.version} match` : sanitizeForLog(r.error || 'failed')));
+  return sendJson(res, 200, r);
+}
+
 async function handleUpdateApply(req, res, session) {
   if (!requireGlobalAdmin(res, session)) return;
   if (!acquire(res, 'update')) return;
   let tag;
   let keepSession = true;
+  let allowUnverified = false;
   try {
     const b = JSON.parse(await readBody(req) || '{}');
     if (b && typeof b.tag === 'string') tag = b.tag;
     if (b && b.keepSession === false) keepSession = false;
+    // Only meaningful with a tag naming a release from before v2.0.0 (see
+    // updater.js LEGACY_TAGS): installs it although it cannot be verified.
+    if (b && b.allowUnverified === true) allowUnverified = true;
   } catch (_) {}
 
-  log.warn(`Update ${tag ? `to "${sanitizeForLog(tag)}" ` : ''}requested by "${sanitizeForLog(session.username)}" from ${clientIp(req)}`);
-  const result = await updater.applyUpdate({ tag, appDir: __dirname });
+  log.warn(`Update ${tag ? `to "${sanitizeForLog(tag)}" ` : ''}${allowUnverified ? '(unverified allowed) ' : ''}requested by "${sanitizeForLog(session.username)}" from ${clientIp(req)}`);
+  const result = await updater.applyUpdate({ tag, appDir: __dirname, allowUnverified });
   invalidateUpdateCache();
+  const how = result.ok ? (result.verified
+    ? ` Signature verified (${result.verified.keyName} key), ${result.verified.files} files checked.`
+    : ' NOT verified: this release is from before releases were signed.') +
+    (result.removedFiles && result.removedFiles.length
+      ? ` Removed ${result.removedFiles.length} file(s) it no longer ships: ${result.removedFiles.slice(0, 10).join(', ')}.` : '') : '';
+  if (result.ok) log.warn(`Update to v${result.newVersion} applied:${how}`);
 
   if (!result.ok) {
     release('update');
@@ -2344,7 +2583,7 @@ async function handleUpdateApply(req, res, session) {
     return sendJson(res, 200, {
       ...result,
       restarting: false,
-      message: `Updated to v${result.newVersion}. pm2 was not found on this host — restart BBSFirewall manually to run the new version.`,
+      message: `Updated to v${result.newVersion}.${how} pm2 was not found on this host — restart BBSFirewall manually to run the new version.`,
     });
   }
 
@@ -2354,8 +2593,8 @@ async function handleUpdateApply(req, res, session) {
     restarting: true,
     keepSession,
     message: keepSession
-      ? `Updated to v${result.newVersion}. Restarting — the page reconnects on its own in a few seconds.`
-      : `Updated to v${result.newVersion}. Restarting — you will be signed out; sign in again in a few seconds.`,
+      ? `Updated to v${result.newVersion}.${how} Restarting — the page reconnects on its own in a few seconds.`
+      : `Updated to v${result.newVersion}.${how} Restarting — you will be signed out; sign in again in a few seconds.`,
   });
   restartAfterUpdate(req, keepSession);
 }
@@ -2560,6 +2799,7 @@ function handleStats(res) {
       ipfilter: ipf && typeof ipf.getStats === 'function' ? ipf.getStats() : null,
     },
     geoip: geoipStatus(),
+    services: buildServices(),
   };
   sendJson(res, 200, stats);
 }
@@ -2586,6 +2826,51 @@ function handleLogsList(res) {
 // search-hit): ?before=<byte>, ?after=<byte>, or ?line=<n>. With none, the
 // response is the same tail it always was, plus the offsets — `content`,
 // `truncated` and `size` keep their original meaning for existing API callers.
+// Reading the logs is an audit event, like a login: written at the default
+// file level (log.connection), so it is on record without raising LOG_FILE_LEVEL.
+// Only opening a file counts. The viewer's paging (before) and follow-mode
+// polling (after) are the same read continuing and would flood the log.
+function auditLogRead(who, pathname, query) {
+  const file = () => `${sanitizeForLog(query.get('proxy'))}/${sanitizeForLog(query.get('file'))}`;
+  if (pathname === '/api/logs/view') {
+    if (query.get('after') !== null || query.get('before') !== null) return;
+    log.connection(`Log file opened by ${who}: ${file()}${query.get('line') ? ` (at line ${sanitizeForLog(query.get('line'))})` : ''}`);
+  } else if (pathname === '/api/logs/download') {
+    log.connection(`Log file downloaded by ${who}: ${file()}`);
+  } else if (pathname === '/api/logs/download-all') {
+    log.connection(`All log files downloaded (zip) by ${who}`);
+  } else if (pathname === '/api/logs/search') {
+    if (isDashboardBlocksSearch(query)) return;
+    log.connection(`Logs searched by ${who}: ${describeLogSearch(query)}`);
+  }
+}
+
+// Every filter of a log search, so a filter-only search isn't logged blank.
+function describeLogSearch(query) {
+  const parts = [];
+  const q = query.get('q');
+  if (q) parts.push(`"${sanitizeForLog(q)}"`);
+  for (const k of ['proxy', 'level', 'from', 'to', 'limit']) {
+    const v = query.get(k);
+    if (v) parts.push(`${k}=${sanitizeForLog(v)}`);
+  }
+  return parts.length ? parts.join(' ') : '(no filters)';
+}
+
+// The Dashboard's "recent blocks" panel searches today's BLOCKED lines (newest
+// 10) every 30s while it is open; auditing it would bury real searches. Only
+// that exact request is skipped: anyone sending it on purpose gets back the
+// same 10 lines the Dashboard shows. "Today" is the browser's local date, so
+// accept any date within two days of the server's clock (time zones).
+function isDashboardBlocksSearch(query) {
+  const keys = [...new Set(query.keys())].sort().join(',');
+  if (keys !== 'from,level,limit' || query.get('level') !== 'BLOCKED' || query.get('limit') !== '10') return false;
+  const from = query.get('from');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from)) return false;
+  const t = Date.parse(`${from}T12:00:00Z`);
+  return Number.isFinite(t) && Math.abs(t - Date.now()) <= 2 * 24 * 3600 * 1000;
+}
+
 async function handleLogsView(res, query) {
   const proxy = query.get('proxy') || '';
   const file = query.get('file') || '';
@@ -3358,6 +3643,9 @@ async function handleApiRequest(req, res, ip, presentedKey) {
   if (pathname === '/api/update/apply' && method === 'POST') {
     return handleUpdateApply(req, res, session);
   }
+  if (pathname === '/api/update/verify' && method === 'GET') {
+    return handleUpdateVerify(req, res, session);
+  }
   if (pathname === '/api/update/rollback' && method === 'POST') {
     return handleUpdateRollback(req, res, session);
   }
@@ -3366,19 +3654,19 @@ async function handleApiRequest(req, res, ip, presentedKey) {
     return handleLogsList(res);
   }
   if (pathname === '/api/logs/view' && method === 'GET') {
-    log.info(`API: log file viewed by ${ip}: ${sanitizeForLog(query.get('proxy'))}/${sanitizeForLog(query.get('file'))}`);
+    auditLogRead(`the API from ${ip}`, pathname, query);
     return handleLogsView(res, query);
   }
   if (pathname === '/api/logs/download' && method === 'GET') {
-    log.info(`API: log file downloaded by ${ip}: ${sanitizeForLog(query.get('proxy'))}/${sanitizeForLog(query.get('file'))}`);
+    auditLogRead(`the API from ${ip}`, pathname, query);
     return handleLogsDownload(res, query);
   }
   if (pathname === '/api/logs/download-all' && method === 'GET') {
-    log.info(`API: all log files downloaded (zip) by ${ip}`);
+    auditLogRead(`the API from ${ip}`, pathname, query);
     return handleLogsDownloadAll(req, res);
   }
   if (pathname === '/api/logs/search' && method === 'GET') {
-    log.info(`API: logs searched by ${ip}: ${sanitizeForLog(query.get('q'))}`);
+    auditLogRead(`the API from ${ip}`, pathname, query);
     return handleLogsSearch(res, query);
   }
   if (pathname === '/api/logs/delete' && method === 'POST') {
@@ -3421,9 +3709,43 @@ function buildStatusPayload() {
       telnet: telnetUp,
       ssh: sshUp,
       webRedirect: webRedirect.isHttpUp() || webRedirect.isHttpsUp(),
+      ftelnet: !!(f && f.ftelnetServer && f.ftelnetServer.listening),
       configEditor: true, // answering this request is proof it's up
     },
+    // Additional listeners (listeners.json), kept out of `listeners` above so
+    // a monitor that walks those booleans keeps working.
+    extraListeners: listenerStatus().map((l) => ({ name: l.name, type: l.type, port: l.port, up: l.up })),
   };
+}
+
+function listenerStatus() {
+  const f = firewallInstance;
+  return f && f.listeners ? f.listeners.status() : [];
+}
+
+// Per-service state for the Dashboard (/api/stats `services`). Reads the
+// running process: `config` is what this process started with, and `up` comes
+// from the real listeners, so a setting saved but not yet restarted shows its
+// old state, and a port that failed to bind shows as down.
+function buildServices() {
+  const f = firewallInstance;
+  const up = (s) => !!(s && s.listening);
+  const redirectPorts = [config.webRedirectEnabled ? 80 : null, config.httpsRedirectEnabled ? config.httpsRedirectPort : null]
+    .filter(Boolean);
+  return [
+    { id: 'telnet', label: 'Telnet', ports: [config.listenPort], enabled: true, up: up(f && f.server) },
+    { id: 'ssh', label: 'SSH', detail: config.sshMode, ports: [config.sshListenPort], enabled: config.sshMode !== 'off',
+      up: up(f && f.sshServer) || up(f && f.sshPassthroughServer) },
+    { id: 'ftelnet', label: 'fTelnet', ports: [config.ftelnet.listenPort], enabled: !!config.ftelnet.enabled,
+      up: up(f && f.ftelnetServer) },
+    ...listenerStatus().map((l) => ({ id: 'listener:' + l.id, label: l.name, detail: l.type, ports: [l.port],
+      enabled: true, up: l.up, error: l.error || null })),
+    { id: 'web', label: 'Web redirect', ports: redirectPorts, enabled: redirectPorts.length > 0,
+      up: (!config.webRedirectEnabled || webRedirect.isHttpUp()) && (!config.httpsRedirectEnabled || webRedirect.isHttpsUp()) },
+    { id: 'editor', label: 'Config editor', ports: [config.configEditor.port], enabled: true, up: true },
+    { id: 'api', label: 'Management API', ports: [], enabled: !!config.api.enabled, up: !!config.api.enabled },
+    { id: 'ufw', label: 'UFW management', ports: [], enabled: !!config.ufw.enabled, up: !!config.ufw.enabled },
+  ];
 }
 
 function handleStatusEndpoint(req, res, ip) {
@@ -3435,6 +3757,15 @@ function handleStatusEndpoint(req, res, ip) {
   sendJson(res, 200, buildStatusPayload());
 }
 
+// CONFIG_EDITOR_HSTS: 180 days, this hostname only (no includeSubDomains), never preload.
+const HSTS_MAX_AGE_SEC = 180 * 24 * 3600;
+// "fw.example.com:8443" -> "fw.example.com", "[2001:db8::1]:8443" -> "2001:db8::1".
+function hostWithoutPort(host) {
+  const h = String(host || '').trim();
+  if (h.startsWith('[')) return h.slice(1, h.indexOf(']') > 0 ? h.indexOf(']') : undefined);
+  return h.replace(/:\d+$/, '');
+}
+
 async function onRequest(req, res) {
   // During shutdown, keep answering (see stopConfigEditorServer) but tell the
   // client to drop the connection afterwards, so a browser polling for the
@@ -3443,6 +3774,9 @@ async function onRequest(req, res) {
   // connections (ufw's default INVALID rule) never sends a reset back, and a
   // request on the stale socket just hangs until the browser gives up.
   if (shuttingDown) res.setHeader('Connection', 'close');
+  if (config.configEditor.hsts && !net.isIP(hostWithoutPort(req.headers.host))) {
+    res.setHeader('Strict-Transport-Security', `max-age=${HSTS_MAX_AGE_SEC}`);
+  }
   const ip = clientIp(req);
 
   // Status lane: checked first, before the Management API key lane and the
@@ -3596,6 +3930,12 @@ async function onRequest(req, res) {
     if (pathname === '/api/ufw/apply' && method === 'POST') {
       return handleUfwApply(req, res, session);
     }
+    if (pathname === '/api/ufw/check' && method === 'GET') {
+      return handleUfwCheck(req, res, session);
+    }
+    if (pathname === '/api/ufw/check/fix' && method === 'POST') {
+      return handleUfwCheckFix(req, res, session);
+    }
     if (pathname === '/api/ufw/log' && method === 'GET') {
       return handleUfwLog(req, res, session);
     }
@@ -3653,6 +3993,9 @@ async function onRequest(req, res) {
     if (pathname === '/api/update/check' && method === 'GET') {
       return handleUpdateCheck(req, res);
     }
+    if (pathname === '/api/update/verify' && method === 'GET') {
+      return handleUpdateVerify(req, res, session);
+    }
     if (pathname === '/api/update/apply' && method === 'POST') {
       return handleUpdateApply(req, res, session);
     }
@@ -3662,16 +4005,17 @@ async function onRequest(req, res) {
     if (pathname === '/api/logs' && method === 'GET') {
       return handleLogsList(res);
     }
+    if (pathname === '/api/logs/view' || pathname === '/api/logs/download' ||
+        pathname === '/api/logs/download-all' || pathname === '/api/logs/search') {
+      if (method === 'GET') auditLogRead(`"${sanitizeForLog(session.username)}" from ${clientIp(req)}`, pathname, query);
+    }
     if (pathname === '/api/logs/view' && method === 'GET') {
       return handleLogsView(res, query);
     }
     if (pathname === '/api/logs/download' && method === 'GET') {
-      log.info(`Log file downloaded by "${sanitizeForLog(session.username)}" from ${clientIp(req)}: ` +
-        `${sanitizeForLog(query.get('proxy'))}/${sanitizeForLog(query.get('file'))}`);
       return handleLogsDownload(res, query);
     }
     if (pathname === '/api/logs/download-all' && method === 'GET') {
-      log.info(`All log files downloaded (zip) by "${sanitizeForLog(session.username)}" from ${clientIp(req)}`);
       return handleLogsDownloadAll(req, res);
     }
     if (pathname === '/api/logs/search' && method === 'GET') {
