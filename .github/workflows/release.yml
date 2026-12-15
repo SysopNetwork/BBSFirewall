@@ -54,6 +54,10 @@ jobs:
           if ! grep -q '[^[:space:]]' release-notes.md; then
             echo "CHANGELOG.md has no section for $GITHUB_REF_NAME" >&2; exit 1
           fi
+          # The README's "what's new" link must name this release.
+          if ! grep -qF "See what's new in $GITHUB_REF_NAME " README.md; then
+            echo "README.md does not say \"See what's new in $GITHUB_REF_NAME\"" >&2; exit 1
+          fi
 
       - name: Create the draft release
         env:
