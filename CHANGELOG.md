@@ -3,6 +3,15 @@
 All notable changes to BBSFirewall are documented here. This is the first tracked
 entry — see the git history for changes before v1.3.5.
 
+## Unreleased
+
+### 🔧 Changed
+
+- **Dependency updates.** `dotenv` 17 → 18 and `maxmind` 4 → 5 (with its
+  `mmdb-lib` and `tiny-lru` dependencies). No change in behaviour: `.env`
+  values read back exactly as before, and country lookups give the same
+  answers. The build workflows use `actions/setup-node` 7.2.0.
+
 ## v2.0.0 — 2026-12-15
 
 ### ✨ Added
