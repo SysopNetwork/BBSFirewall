@@ -13,6 +13,8 @@ By **[Sysop Network](https://github.com/SysopNetwork)** — https://github.com/S
 
 📋 **[See what's new in v2.0.0 →](CHANGELOG.md)** · 🔒 **[Security guide →](SECURITY.md)**
 
+Web admin tour video: https://www.youtube.com/watch?v=T7KO5lqoNOs
+
 </div>
 
 ---
